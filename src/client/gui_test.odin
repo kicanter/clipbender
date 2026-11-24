@@ -722,3 +722,40 @@ test_adopt_reg_leaves_the_other_registers_alone :: proc(t: ^testing.T) {
         "the source slot must be cleared so a caller's sweep cannot double-free it",
     )
 }
+
+// `resolve_keymap` returns the first binding that Hits, so a binding whose token sequence is a prefix of another's
+// fires the moment the shorter one completes and leaves the longer one permanently unreachable -- silently, with no
+// diagnostic anywhere. Prefix-freeness is also what lets dispatch skip vim's `timeoutlen`. An equal-length match is a
+// duplicate binding, which has the same effect.
+@(test)
+test_keymap_tables_are_prefix_free :: proc(t: ^testing.T) {
+    tables := [?]struct {
+        name:    string,
+        keymaps: []Keymap,
+    }{{"MAIN", MAIN_KEYMAPS}, {"MIME_LIST", MIME_LIST_KEYMAPS}, {"UNWIND", UNWIND_KEYMAPS}}
+
+    for table in tables {
+        for a, i in table.keymaps {
+            for b, j in table.keymaps {
+                if i == j || len(a.seq) > len(b.seq) {continue}
+
+                a_is_prefix := true
+                for token, k in a.seq {
+                    if token != b.seq[k] {
+                        a_is_prefix = false
+                        break
+                    }
+                }
+                testing.expectf(
+                    t,
+                    !a_is_prefix,
+                    "%s: the sequence for %v is a prefix of %v, so %v can never fire",
+                    table.name,
+                    a.action,
+                    b.action,
+                    b.action,
+                )
+            }
+        }
+    }
+}
