@@ -1230,11 +1230,17 @@ draw_register :: proc(gui_state: ^Gui_State, reg_id: lib.Reg_Id, cols: Row_Colum
     rounded_rect(fb.ctx, cols.regname_x, y, REGNAME_WIDTH, PILL_HEIGHT, PILL_RADIUS)
     cairo.cairo_set_source_rgba(fb.ctx, expand_values(REGNAME_BG))
     cairo.cairo_fill(fb.ctx)
-    name_width: i32
+    name_width, name_height: i32
     pango.pango_layout_set_text(fb.layout, raw_data(name), i32(len(name)))
-    pango.pango_layout_get_pixel_size(fb.layout, &name_width, nil)
+    pango.pango_layout_get_pixel_size(fb.layout, &name_width, &name_height)
     cairo.cairo_set_source_rgba(fb.ctx, expand_values(FG))
-    cairo.cairo_move_to(fb.ctx, cols.regname_x + (REGNAME_WIDTH - f64(name_width)) / 2, y)
+    // Centered both ways in the pill. Register names are always ASCII, so the measured height is the same every row
+    // and this cannot make the rows jitter the way measuring arbitrary content would.
+    cairo.cairo_move_to(
+        fb.ctx,
+        cols.regname_x + (REGNAME_WIDTH - f64(name_width)) / 2,
+        y + (PILL_HEIGHT - f64(name_height)) / 2,
+    )
     pc.pango_cairo_show_layout(fb.ctx, fb.layout)
 
     // Render content preview. `display_data` pads to a character budget, pango handles pixel clipping.
@@ -1251,8 +1257,8 @@ draw_register :: proc(gui_state: ^Gui_State, reg_id: lib.Reg_Id, cols: Row_Colum
         if total_mimes > 1 {label = fmt.tprintf("%s +%d", label, total_mimes - 1)}
 
         pango.pango_layout_set_text(fb.layout, raw_data(label), i32(len(label)))
-        pill_width: i32
-        pango.pango_layout_get_pixel_size(fb.layout, &pill_width, nil)
+        pill_width, pill_text_height: i32
+        pango.pango_layout_get_pixel_size(fb.layout, &pill_width, &pill_text_height)
         rounded_rect(
             fb.ctx,
             cols.mime_x,
@@ -1263,7 +1269,7 @@ draw_register :: proc(gui_state: ^Gui_State, reg_id: lib.Reg_Id, cols: Row_Colum
         )
         cairo.cairo_set_source_rgba(fb.ctx, expand_values(MIME_BG))
         cairo.cairo_fill(fb.ctx)
-        draw_text(gui_state, label, cols.mime_x + 6, y, FG_DIM)
+        draw_text(gui_state, label, cols.mime_x + 6, y + (PILL_HEIGHT - f64(pill_text_height)) / 2, FG_DIM)
     }
 
     // Render time/age, dimmed.
@@ -1510,7 +1516,7 @@ draw_mime_list :: proc(gui_state: ^Gui_State, rows: []lib.Reg_Id, cols: Row_Colu
         row_y := y + DROPDOWN_PAD + f64(i) * ROW_HEIGHT
 
         if i == int(mime_state.cursor) {
-            rounded_rect(fb.ctx, x + DROPDOWN_PAD / 2, row_y, box_width - DROPDOWN_PAD, PILL_HEIGHT, 4)
+            rounded_rect(fb.ctx, x + DROPDOWN_PAD / 2, row_y, box_width - DROPDOWN_PAD, PILL_HEIGHT, PILL_RADIUS)
             cairo.cairo_set_source_rgba(fb.ctx, expand_values(DROPDOWN_SELECTED))
             cairo.cairo_fill(fb.ctx)
         }
