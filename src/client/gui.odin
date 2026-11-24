@@ -178,6 +178,8 @@ Action :: enum u8 {
     Open_Mime_List,
     Scroll_Row_Down,
     Scroll_Row_Up,
+    Scroll_Half_Page_Down,
+    Scroll_Half_Page_Up,
     Scroll_Page_Down,
     Scroll_Page_Up,
     Cursor_Down,
@@ -201,8 +203,10 @@ MAIN_KEYMAPS := []Keymap {
     {{Key_Chord{{}, xkb.KEYSYM_minus}, Reg_Token{}}, .Clear_Reg},
     {{Key_Chord{{.Ctrl}, xkb.KEYSYM_e}}, .Scroll_Row_Down},
     {{Key_Chord{{.Ctrl}, xkb.KEYSYM_y}}, .Scroll_Row_Up},
-    {{Key_Chord{{.Ctrl}, xkb.KEYSYM_d}}, .Scroll_Page_Down},
-    {{Key_Chord{{.Ctrl}, xkb.KEYSYM_u}}, .Scroll_Page_Up},
+    {{Key_Chord{{.Ctrl}, xkb.KEYSYM_d}}, .Scroll_Half_Page_Down},
+    {{Key_Chord{{.Ctrl}, xkb.KEYSYM_u}}, .Scroll_Half_Page_Up},
+    {{Key_Chord{{.Ctrl}, xkb.KEYSYM_f}}, .Scroll_Page_Down},
+    {{Key_Chord{{.Ctrl}, xkb.KEYSYM_b}}, .Scroll_Page_Up},
 }
 
 // All literal navigation chords.
@@ -606,16 +610,55 @@ perform_action :: proc(gui_state: ^Gui_State, keymap: Keymap, captures: Captures
         }
         send_clear_reg(gui_state, captures.regs[0])
     case .Open_Mime_List:
-        // TODO: need to implement dropdown mime list
-        log.debugf("Open_Mime_List for `%s` is not implemented yet", lib.reg_id_to_string(captures.regs[0]))
-    case .Scroll_Row_Down, .Scroll_Row_Up, .Scroll_Page_Down, .Scroll_Page_Up:
-        // TODO: need to implement scrolling
-        log.debugf("%v is not implemented yet", keymap.action)
-    case .Cursor_Down, .Cursor_Up, .Commit:
-        log.debugf("%v is not implemented yet", keymap.action)
+        if captures.len < 1 {
+            log.error("`Open_Mime_List` resolved with no register")
+            return
+        }
+        reg := captures.regs[0]
+        if mime_count(gui_state.regs[reg]) == 0 {
+            log.debugf("`%s` holds no mimes to list", lib.reg_id_to_string(reg))
+            return
+        }
+        // Open on whichever mime the row is already showing, so committing without moving is a no-op.
+        gui_state.mime_list = {
+            reg    = reg,
+            cursor = u16(selected_mime_index(gui_state.regs[reg])),
+        }
+        gui_state.activity_focus = .Mime_List
+        gui_render(gui_state)
+    case .Scroll_Row_Down:
+        if scroll_by(gui_state, 1) {gui_render(gui_state)}
+    case .Scroll_Row_Up:
+        if scroll_by(gui_state, -1) {gui_render(gui_state)}
+    case .Scroll_Half_Page_Down:
+        if scroll_by(gui_state, half_page_rows(gui_state)) {gui_render(gui_state)}
+    case .Scroll_Half_Page_Up:
+        if scroll_by(gui_state, -half_page_rows(gui_state)) {gui_render(gui_state)}
+    case .Scroll_Page_Down:
+        if scroll_by(gui_state, visible_row_count(gui_state)) {gui_render(gui_state)}
+    case .Scroll_Page_Up:
+        if scroll_by(gui_state, -visible_row_count(gui_state)) {gui_render(gui_state)}
+    case .Cursor_Down:
+        if move_mime_cursor(gui_state, 1) {gui_render(gui_state)}
+    case .Cursor_Up:
+        if move_mime_cursor(gui_state, -1) {gui_render(gui_state)}
+    case .Commit:
+        commit_mime(gui_state)
     case .Unwind:
         unwind(gui_state)
     }
+}
+
+// Move the open mime list's cursor, clamped to the register's mime count (as opposed to wrapping). Returns whether it moved,
+// so the caller can skip a redraw that would paint the same pixels.
+move_mime_cursor :: proc(gui_state: ^Gui_State, rows: int) -> bool {
+    total := mime_count(gui_state.regs[gui_state.mime_list.reg])
+    if total == 0 {return false}
+
+    prev := int(gui_state.mime_list.cursor)
+    next := clamp(prev + rows, 0, total - 1)
+    gui_state.mime_list.cursor = u16(next)
+    return next != prev
 }
 
 gui_init_surface :: proc(gui_state: ^Gui_State) {
@@ -1257,6 +1300,11 @@ visible_row_count :: proc(gui_state: ^Gui_State) -> int {
     if usable < ROW_HEIGHT {return 0}
     usable -= (len(Reg_Category) - 1) * HORZ_RULE_GAP // account for horizontal rules
     return max(1, usable / ROW_HEIGHT)
+}
+
+// Half the visible rows, rounded up off zero so a single-row viewport still advances by its one row.
+half_page_rows :: proc(gui_state: ^Gui_State) -> int {
+    return max(1, visible_row_count(gui_state) / 2)
 }
 
 // Move the viewport, clamped so the last row can reach the bottom but no further. Returns whether anything moved, so
