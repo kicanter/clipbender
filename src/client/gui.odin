@@ -37,6 +37,8 @@ PANEL_MARGIN :: 12 // surface edge to card edge
 PANEL_RADIUS :: 14
 PANEL_BORDER_WIDTH :: 1
 
+SCROLL_FADE_HEIGHT :: 12 // rows dissolve into the panel over this many pixels at a clipped edge
+
 // The open mime list floats over the rows below its own rather than displacing them: the panel is a
 // fixed size, so pushing rows down would run the last one out of it.
 DROPDOWN_BG :: Rgba{0x3B / 255.0, 0x42 / 255.0, 0x52 / 255.0, 0xFF / 255.0}
@@ -1304,7 +1306,11 @@ populated_regs :: proc(gui_state: ^Gui_State, reg_ids: []lib.Reg_Id) -> (count: 
 visible_row_count :: proc(gui_state: ^Gui_State) -> int {
     usable := int(gui_state.frame_buf.height) - 2 * (PANEL_MARGIN + TEXT_PADDING_Y)
     if usable < ROW_HEIGHT {return 0}
-    usable -= (len(Reg_Category) - 1) * HORZ_RULE_GAP // account for horizontal rules
+
+    // Reserve only the dividers that can actually appear.
+    buf: [lib.MAX_REGS]lib.Reg_Id
+    total := populated_regs(gui_state, buf[:])
+    usable -= group_breaks(buf[:total]) * HORZ_RULE_GAP
     return max(1, usable / ROW_HEIGHT)
 }
 
@@ -1355,11 +1361,44 @@ draw_all_registers :: proc(gui_state: ^Gui_State, x: f64, y: f64) {
         cursor_y += ROW_HEIGHT
     }
 
+    draw_scroll_fades(gui_state, y, cursor_y, len(regs), len(visible))
+
     // Draw mime list over top of main panel if needed.
     if gui_state.activity_focus == .Mime_List {
         draw_mime_list(gui_state, visible, cols, y)
     }
 }
+
+// Dissolve a clipped edge into the panel, so a list that continues past the viewport does not read as ending there.
+draw_scroll_fades :: proc(gui_state: ^Gui_State, top, bottom: f64, total, shown: int) {
+    if total <= shown {return}
+
+    fb := &gui_state.frame_buf
+
+    // Fades to PANEL_BG rather than to transparent. The panel is translucent, so fading to alpha 0 would cut a hole
+    // through to the wallpaper instead of dissolving the row into the panel.
+    fade :: proc(fb: ^Frame_Buffer, y, height: f64, opaque_at_top: bool) {
+        gradient := cairo.cairo_pattern_create_linear(0, y, 0, y + height)
+        defer cairo.cairo_pattern_destroy(gradient)
+        solid := 0.0 if opaque_at_top else 1.0
+        cairo.cairo_pattern_add_color_stop_rgba(gradient, solid, expand_values(PANEL_BG))
+        cairo.cairo_pattern_add_color_stop_rgba(gradient, 1 - solid, PANEL_BG.r, PANEL_BG.g, PANEL_BG.b, 0)
+        cairo.cairo_set_source(fb.ctx, gradient)
+        cairo.cairo_rectangle(fb.ctx, PANEL_MARGIN, y, f64(fb.width) - 2 * PANEL_MARGIN, height)
+        cairo.cairo_fill(fb.ctx)
+    }
+
+    if gui_state.scroll_row > 0 {
+        fade(fb, top, SCROLL_FADE_HEIGHT, true)
+    }
+    if gui_state.scroll_row + shown < total {
+        // Against the text band, not the row band. Glyphs occupy the leading `PILL_HEIGHT` of a row, so a fade hung
+        // off `bottom` would land in the last row's trailing padding and dim nothing a reader can see.
+        text_bottom := bottom - (ROW_HEIGHT - PILL_HEIGHT)
+        fade(fb, text_bottom - SCROLL_FADE_HEIGHT, SCROLL_FADE_HEIGHT, false)
+    }
+}
+
 
 // Which category a register belongs to.
 Reg_Category :: enum u8 {

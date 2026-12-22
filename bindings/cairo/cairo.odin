@@ -11,6 +11,14 @@ foreign import cairo "system:cairo"
 Context :: struct {}
 
 /**
+ * cairo_pattern_t:
+ *
+ * A #cairo_pattern_t represents a source when drawing onto a surface. There are
+ * different subtypes of #cairo_pattern_t, for different types of sources.
+ */
+Pattern :: struct {}
+
+/**
  * cairo_surface_t:
  *
  * A #cairo_surface_t represents an image, either as the destination of a
@@ -141,6 +149,18 @@ foreign cairo {
 
     /** cairo_status_to_string: Provides a human-readable description of a #cairo_status_t. */
     cairo_status_to_string :: proc "c" (status: Status) -> cstring ---
+
+    /** cairo_set_source: Sets the source pattern within the context to `source`. */
+    cairo_set_source :: proc "c" (cr: ^Context, source: ^Pattern) ---
+
+    /** cairo_pattern_create_linear: Creates a new linear gradient along the line defined by (x0, y0) and (x1, y1). */
+    cairo_pattern_create_linear :: proc "c" (x0, y0, x1, y1: f64) -> ^Pattern ---
+
+    /** cairo_pattern_add_color_stop_rgba: Adds a translucent colour stop to a gradient pattern. */
+    cairo_pattern_add_color_stop_rgba :: proc "c" (pattern: ^Pattern, offset, red, green, blue, alpha: f64) ---
+
+    /** cairo_pattern_destroy: Decreases the reference count on `pattern` by one, freeing it when it drops to zero. */
+    cairo_pattern_destroy :: proc "c" (pattern: ^Pattern) ---
 
     /** cairo_set_source_rgba: Sets the source pattern to a translucent colour. Components range from 0.0 to 1.0. */
     cairo_set_source_rgba :: proc "c" (cr: ^Context, red, green, blue, alpha: f64) ---

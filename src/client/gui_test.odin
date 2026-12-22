@@ -154,11 +154,7 @@ test_keymap_misses :: proc(t: ^testing.T) {
 
 @(test)
 test_keymap_unwind_matches_in_any_mode :: proc(t: ^testing.T) {
-    for presses in ([?][]Key_Chord {
-            {chord(xkb.KEYSYM_Escape)},
-            {chord(xkb.KEYSYM_bracketleft, {.Ctrl})},
-            {chord(xkb.KEYSYM_c, {.Ctrl})},
-        }) {
+    for presses in ([?][]Key_Chord{{chord(xkb.KEYSYM_Escape)}, {chord(xkb.KEYSYM_bracketleft, {.Ctrl})}, {chord(xkb.KEYSYM_c, {.Ctrl})}}) {
         keymap, _, st := resolve_keymap(UNWIND_KEYMAPS, presses)
         testing.expect(t, st == .Hit)
         testing.expect(t, keymap.action == .Unwind)
@@ -181,10 +177,7 @@ test_keymap_append_cannot_target_a_live_selection :: proc(t: ^testing.T) {
     // `set_selection_reg` ignores `Set_Mode`, so an append into `.` or `@.` would silently
     // overwrite. `reg_args` forces OVERWRITE for a selection destination so the caller is not told
     // an append happened when it did not.
-    for presses in ([?][]Key_Chord {
-            {chord(xkb.KEYSYM_space), chord('a'), chord('.')},
-            {chord(xkb.KEYSYM_space), chord('a'), chord(xkb.KEYSYM_at, {.Shift}), chord('.')},
-        }) {
+    for presses in ([?][]Key_Chord{{chord(xkb.KEYSYM_space), chord('a'), chord('.')}, {chord(xkb.KEYSYM_space), chord('a'), chord(xkb.KEYSYM_at, {.Shift}), chord('.')}}) {
         _, dst, mode, status := fire_set(t, MAIN_KEYMAPS, presses)
         testing.expect(t, status == .Hit)
         testing.expect(t, lib.reg_id_is_selection(dst))
@@ -670,21 +663,43 @@ test_group_breaks_counts_category_changes :: proc(t: ^testing.T) {
 
 @(test)
 test_visible_rows_leave_room_for_dividers :: proc(t: ^testing.T) {
-    // A row budget that ignored dividers would promise more rows than fit, clipping the last one by
-    // however much height the rules claimed.
-    gui_state := Gui_State {
-        frame_buf = {width = POPUP_WIDTH, height = POPUP_MAX_HEIGHT},
+    // A row budget that ignored dividers would promise more rows than fit, clipping the last one by however much
+    // height the rules claimed. The budget and the divider count have to be read off the same register set, or the
+    // check compares a count against dividers that set cannot produce.
+    cases := [?]struct {
+        name:      string,
+        populated: []lib.Reg_Id,
+    } {
+        {
+            "all four categories",
+            {
+                lib.SELECTION_CLIPBOARD,
+                lib.reg_id_from_clipboard_index(0),
+                lib.reg_id_from_primary_index(0),
+                lib.reg_id_from_named_index(0),
+            },
+        },
+        {"one category", {lib.reg_id_from_clipboard_index(0), lib.reg_id_from_clipboard_index(1)}},
     }
-    rows := visible_row_count(&gui_state)
-    worst_case := rows * ROW_HEIGHT + (len(Reg_Category) - 1) * HORZ_RULE_GAP + 2 * (PANEL_MARGIN + TEXT_PADDING_Y)
-    testing.expectf(
-        t,
-        worst_case <= POPUP_MAX_HEIGHT,
-        "%d rows plus dividers needs %d, panel is %d",
-        rows,
-        worst_case,
-        POPUP_MAX_HEIGHT,
-    )
+
+    for c in cases {
+        gui_state := fake_state(c.populated, POPUP_MAX_HEIGHT)
+        defer free_fake_state(&gui_state)
+
+        buf: [lib.MAX_REGS]lib.Reg_Id
+        total := populated_regs(&gui_state, buf[:])
+        rows := visible_row_count(&gui_state)
+        needed := rows * ROW_HEIGHT + group_breaks(buf[:total]) * HORZ_RULE_GAP + 2 * (PANEL_MARGIN + TEXT_PADDING_Y)
+        testing.expectf(
+            t,
+            needed <= POPUP_MAX_HEIGHT,
+            "%s: %d rows plus dividers needs %d, panel is %d",
+            c.name,
+            rows,
+            needed,
+            POPUP_MAX_HEIGHT,
+        )
+    }
 }
 
 // A targeted mime fetch cannot unmarshal straight into live state: `unmarshal_resp_registers` zeroes
