@@ -889,7 +889,7 @@ table_cell :: proc(str: string, width: int) -> string {
 
     it := utf8.decode_grapheme_iterator_make(str)
     for _, grapheme in utf8.decode_grapheme_iterate(&it) {
-        cluster := str[grapheme.byte_index:it.curr_offset]
+        cluster := grapheme.text
 
         piece, piece_cells := escape_grapheme(cluster, grapheme.width)
         if !unbounded && cells + piece_cells > width {

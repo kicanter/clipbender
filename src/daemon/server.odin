@@ -161,10 +161,10 @@ sigaddset :: proc(set: ^linux.Sig_Set, sig: linux.Signal) {
 // Ignore SIGPIPE so that writing to a pipe whose reader has closed returns `EPIPE` instead of terminating the process.
 // `write` returns `EPIPE` there regardless; the default disposition just kills us before we can read it.
 ignore_sigpipe :: proc() {
-    ignore_action := linux.Sig_Action(any) {
+    ignore_action := linux.Sig_Action {
         special = .SIG_IGN,
     }
-    if err := linux.rt_sigaction(.SIGPIPE, &ignore_action, cast(^linux.Sig_Action(any))nil); err != .NONE {
+    if err := linux.rt_sigaction(.SIGPIPE, &ignore_action, nil); err != .NONE {
         log.errorf("Failed to ignore SIGPIPE: %v", err)
     }
 }
