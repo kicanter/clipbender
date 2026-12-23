@@ -37,7 +37,6 @@ PANEL_MARGIN :: 12 // surface edge to card edge
 PANEL_RADIUS :: 14
 PANEL_BORDER_WIDTH :: 1
 
-SCROLL_FADE_HEIGHT :: 12 // rows dissolve into the panel over this many pixels at a clipped edge
 
 // The open mime list floats over the rows below its own rather than displacing them: the panel is a
 // fixed size, so pushing rows down would run the last one out of it.
@@ -1471,44 +1470,11 @@ draw_all_registers :: proc(gui_state: ^Gui_State, x: f64, y: f64) {
         cursor_y += ROW_HEIGHT
     }
 
-    draw_scroll_fades(gui_state, y, cursor_y, len(regs), len(visible))
-
     // Draw mime list over top of main panel if needed.
     if gui_state.activity_focus == .Mime_List && anchor_y >= 0 {
         draw_mime_list(gui_state, cols, y, anchor_y)
     }
 }
-
-// Dissolve a clipped edge into the panel, so a list that continues past the viewport does not read as ending there.
-draw_scroll_fades :: proc(gui_state: ^Gui_State, top, bottom: f64, total, shown: int) {
-    if total <= shown {return}
-
-    fb := &gui_state.frame_buf
-
-    // Fades to PANEL_BG rather than to transparent. The panel is translucent, so fading to alpha 0 would cut a hole
-    // through to the wallpaper instead of dissolving the row into the panel.
-    fade :: proc(fb: ^Frame_Buffer, y, height: f64, opaque_at_top: bool) {
-        gradient := cairo.cairo_pattern_create_linear(0, y, 0, y + height)
-        defer cairo.cairo_pattern_destroy(gradient)
-        solid := 0.0 if opaque_at_top else 1.0
-        cairo.cairo_pattern_add_color_stop_rgba(gradient, solid, expand_values(PANEL_BG))
-        cairo.cairo_pattern_add_color_stop_rgba(gradient, 1 - solid, PANEL_BG.r, PANEL_BG.g, PANEL_BG.b, 0)
-        cairo.cairo_set_source(fb.ctx, gradient)
-        cairo.cairo_rectangle(fb.ctx, PANEL_MARGIN, y, f64(fb.width) - 2 * PANEL_MARGIN, height)
-        cairo.cairo_fill(fb.ctx)
-    }
-
-    if gui_state.scroll_row > 0 {
-        fade(fb, top, SCROLL_FADE_HEIGHT, true)
-    }
-    if gui_state.scroll_row + shown < total {
-        // Against the text band, not the row band. Glyphs occupy the leading `PILL_HEIGHT` of a row, so a fade hung
-        // off `bottom` would land in the last row's trailing padding and dim nothing a reader can see.
-        text_bottom := bottom - ROW_PAD
-        fade(fb, text_bottom - SCROLL_FADE_HEIGHT, SCROLL_FADE_HEIGHT, false)
-    }
-}
-
 
 // Which category a register belongs to.
 Reg_Category :: enum u8 {
@@ -1658,12 +1624,29 @@ format_chord :: proc(chord: Key_Chord) -> string {
 }
 
 // The keys typed so far. Draws nothing when the buffer is empty, leaving the reserved line blank.
-draw_pending_keys :: proc(gui_state: ^Gui_State, cols: Row_Columns) {
-    kb := gui_state.kb
-    if kb.pending_len == 0 {return}
-
+draw_footer :: proc(gui_state: ^Gui_State, cols: Row_Columns) {
     fb := &gui_state.frame_buf
     y := f64(fb.height) - PANEL_MARGIN - TEXT_PADDING_Y - FOOTER_HEIGHT + ROW_PAD
+
+    // Arrows for rows outside the viewport.
+    buf: [lib.MAX_REGS]lib.Reg_Id
+    total := populated_regs(gui_state, buf[:])
+    shown := min(total - gui_state.scroll_row, visible_row_count(gui_state))
+    above := gui_state.scroll_row > 0
+    below := gui_state.scroll_row + shown < total
+    if above || below {
+        marker := ""
+        if above {marker = "\u25B2"}
+        if below {marker = fmt.tprintf("%s%s\u25BC", marker, above ? " " : "")}
+
+        pango.pango_layout_set_text(fb.layout, raw_data(marker), i32(len(marker)))
+        marker_width: i32
+        pango.pango_layout_get_pixel_size(fb.layout, &marker_width, nil)
+        draw_text(gui_state, marker, cols.right - f64(marker_width), y, FG_DIM)
+    }
+
+    kb := gui_state.kb
+    if kb.pending_len == 0 {return}
 
     keys := ""
     for chord in kb.pending[:kb.pending_len] {
@@ -1768,7 +1751,7 @@ gui_render :: proc(gui_state: ^Gui_State) {
 
     cairo.cairo_set_source_rgba(fb.ctx, expand_values(FG))
     draw_all_registers(gui_state, PANEL_MARGIN + TEXT_PADDING_X, PANEL_MARGIN + TEXT_PADDING_Y)
-    draw_pending_keys(gui_state, row_columns(gui_state))
+    draw_footer(gui_state, row_columns(gui_state))
 
     // The compositor reads the mapped memory directly, so pending drawing has to be flushed before it does.
     cairo.cairo_surface_flush(fb.surface)
