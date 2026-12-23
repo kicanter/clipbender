@@ -774,3 +774,34 @@ test_keymap_tables_are_prefix_free :: proc(t: ^testing.T) {
         }
     }
 }
+
+// Committing a mime that lives in the repr already on screen fetches nothing, so only the override records the choice.
+// Without it the row keeps naming the repr's first mime and picking a different name looks like it did nothing.
+@(test)
+test_shown_mime_override_names_the_chosen_mime :: proc(t: ^testing.T) {
+    reg := lib.reg_id_from_named_index(0)
+    gui_state := fake_state({reg}, 900)
+    defer free_fake_state(&gui_state)
+    reset_shown_mimes(&gui_state)
+
+    // One repr carrying two names, which is the case that needs no fetch.
+    mimes := make([]string, 2)
+    mimes[0] = "text/plain;charset=utf-8"
+    mimes[1] = "text/plain"
+    gui_state.regs[reg].reprs[0].mimes = mimes
+    gui_state.regs[reg].selected = 0
+
+    testing.expect_value(t, shown_mime_index(&gui_state, reg), 0)
+
+    gui_state.shown_mime[reg] = 1
+    testing.expectf(
+        t,
+        shown_mime_index(&gui_state, reg) == 1,
+        "the row must name the committed mime, got index %d",
+        shown_mime_index(&gui_state, reg),
+    )
+
+    // A full fetch replaces the entries the override pointed into.
+    reset_shown_mimes(&gui_state)
+    testing.expect_value(t, shown_mime_index(&gui_state, reg), 0)
+}

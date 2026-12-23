@@ -130,6 +130,9 @@ Gui_State :: struct {
     activity_focus:   Activity_Focus,
     // Index into the populated-register list of the first row drawn. Clamped on every render.
     scroll_row:       int,
+    // Which mime each row names, as an index into the mime list of that register, or `SHOWN_MIME_DEFAULT` to fall back
+    // to the selected repr's first name.
+    shown_mime:       [lib.MAX_REGS]i32,
     // Only meaningful while `activity_focus == .Mime_List`; that enum is the authority.
     mime_list:        Mime_List_State,
     // Font description resolved by fontconfig. Outlives the buffer.
@@ -429,6 +432,21 @@ mime_at :: proc(reg: lib.Resp_Reg, n: int) -> (repr_index: int, mime: string, ok
     return 0, "", false
 }
 
+SHOWN_MIME_DEFAULT :: i32(-1)
+
+// Which mime a row names: the commit override when one is set, else the selected repr's first name.
+shown_mime_index :: proc(gui_state: ^Gui_State, reg: lib.Reg_Id) -> int {
+    if gui_state.shown_mime[reg] != SHOWN_MIME_DEFAULT {
+        return int(gui_state.shown_mime[reg])
+    }
+    return selected_mime_index(gui_state.regs[reg])
+}
+
+// Forget every override, for when a full fetch replaces the data they referred to.
+reset_shown_mimes :: proc(gui_state: ^Gui_State) {
+    for &shown in gui_state.shown_mime {shown = SHOWN_MIME_DEFAULT}
+}
+
 // Where the cursor opens to in the mime list. The first mime of the repr was already chosen by the daemon's policy, so
 // the list starts on what the row is currently showing rather than at the top.
 selected_mime_index :: proc(reg: lib.Resp_Reg) -> int {
@@ -586,9 +604,20 @@ commit_mime :: proc(gui_state: ^Gui_State) {
     // If same repr, there's nothing we need to fetch, we're already seeing the correct data.
     if lib.resp_reg_selected(entry) != nil && repr_index == int(entry.selected) {
         log.debugf("`%s` already showing repr %d (`%s`)", lib.reg_id_to_string(reg), repr_index, mime)
+        gui_state.shown_mime[reg] = i32(gui_state.mime_list.cursor)
     } else if err := fetch_reg_mime(gui_state, reg, mime); err != nil {
         log.errorf("%s", err.?)
         // TODO: red flash and the row keeps showing its previous mime
+    } else {
+        // The fetch replaced the entry, so the chosen mime's flattened index is relative to the new reprs. Re-derive it
+        // rather than reusing the cursor, which indexed the list built from the old ones.
+        gui_state.shown_mime[reg] = SHOWN_MIME_DEFAULT
+        for i in 0 ..< mime_count(gui_state.regs[reg]) {
+            if _, name, found := mime_at(gui_state.regs[reg], i); found && name == mime {
+                gui_state.shown_mime[reg] = i32(i)
+                break
+            }
+        }
     }
 
     gui_state.activity_focus = .Main
@@ -624,7 +653,7 @@ perform_action :: proc(gui_state: ^Gui_State, keymap: Keymap, captures: Captures
         // Open on whichever mime the row is already showing, so committing without moving is a no-op.
         gui_state.mime_list = {
             reg    = reg,
-            cursor = u16(selected_mime_index(gui_state.regs[reg])),
+            cursor = u16(shown_mime_index(gui_state, reg)),
         }
         gui_state.activity_focus = .Mime_List
         gui_render(gui_state)
@@ -1216,6 +1245,7 @@ gui_fetch_registers :: proc(client_fd: linux.Fd, gui_state: ^Gui_State) -> (err:
         if unmarshal_err != nil {
             return fmt.tprintf("Malformed response from daemon: %s", unmarshal_err.?)
         }
+        reset_shown_mimes(gui_state)
     }
 
     return nil
@@ -1253,7 +1283,7 @@ draw_register :: proc(gui_state: ^Gui_State, reg_id: lib.Reg_Id, cols: Row_Colum
     // Render mime pill, with `+N` for N extra mimes the register carries.
     total_mimes := mime_count(entry)
     if total_mimes > 0 {
-        _, mime, _ := mime_at(entry, selected_mime_index(entry))
+        _, mime, _ := mime_at(entry, shown_mime_index(gui_state, reg_id))
         // Prefer to elide the mime in the middle after the full type.
         label := lib.elide_mime(mime, MIME_LABEL_CHARS)
         if total_mimes > 1 {label = fmt.tprintf("%s +%d", label, total_mimes - 1)}
@@ -1440,6 +1470,7 @@ popup_height :: proc(gui_state: ^Gui_State) -> uint {
 
 // Where each column starts.
 Row_Columns :: struct {
+    left:          f64,
     regname_x:     f64,
     preview_x:     f64,
     preview_width: f64,
@@ -1456,6 +1487,7 @@ row_columns :: proc(gui_state: ^Gui_State) -> Row_Columns {
     mime_x := time_x - COL_GAP - PANEL_MIME_COLUMN_WIDTH
     preview_x := left + REGNAME_WIDTH + COL_GAP
     return {
+        left = left,
         regname_x = left,
         preview_x = preview_x,
         preview_width = max(0, mime_x - COL_GAP - preview_x),
@@ -1533,12 +1565,24 @@ draw_mime_list :: proc(gui_state: ^Gui_State, rows: []lib.Reg_Id, cols: Row_Colu
         width = max(width, f64(mime_width))
     }
 
-    box_width_probe := width + 2 * DROPDOWN_PAD
-    // Hangs off the mime pill it expands, but shifted left as far as needed to stay inside the panel.
-    x := min(cols.mime_x, cols.right - box_width_probe)
-    y := origin_y + f64(row_index + 1) * ROW_HEIGHT
-    box_width := box_width_probe
+    // Anything drawn past the surface is clipped away by the compositor, and the surface is only as big as the panel,
+    // so both axes clamp rather than trusting the content to fit. Width first: the box hangs off the mime pill it
+    // expands, shifts left as far as needed, and finally gives up its own width once the widest mime is wider than the
+    // text area has room for.
+    box_width := min(width + 2 * DROPDOWN_PAD, cols.right - cols.left)
+    x := clamp(cols.mime_x, cols.left, cols.right - box_width)
+
     box_height := f64(total) * ROW_HEIGHT + 2 * DROPDOWN_PAD
+    panel_bottom := f64(fb.height) - PANEL_MARGIN - TEXT_PADDING_Y
+    anchor_top := origin_y + f64(row_index) * ROW_HEIGHT
+    y := anchor_top + ROW_HEIGHT
+    if y + box_height > panel_bottom {
+        // Flip above the anchor row when it fits there, which also keeps that row visible. Otherwise sit as low as the
+        // panel allows. A list taller than the panel still overruns -- capping the rows around the cursor is the fix
+        // for that, and nothing bounded `total` here before.
+        above := anchor_top - box_height
+        y = above >= origin_y ? above : max(origin_y, panel_bottom - box_height)
+    }
 
     // Draw mime list container.
     rounded_rect(fb.ctx, x, y, box_width, box_height, DROPDOWN_RADIUS)
@@ -1560,10 +1604,7 @@ draw_mime_list :: proc(gui_state: ^Gui_State, rows: []lib.Reg_Id, cols: Row_Colu
             cairo.cairo_fill(fb.ctx)
         }
 
-        cairo.cairo_set_source_rgba(fb.ctx, expand_values(FG))
-        cairo.cairo_move_to(fb.ctx, x + DROPDOWN_PAD, row_y)
-        pango.pango_layout_set_text(fb.layout, raw_data(mime), i32(len(mime)))
-        pc.pango_cairo_show_layout(fb.ctx, fb.layout)
+        draw_text_clipped(gui_state, mime, x + DROPDOWN_PAD, row_y, box_width - 2 * DROPDOWN_PAD, FG)
     }
 }
 
@@ -1635,6 +1676,7 @@ run_gui :: proc(client_fd: linux.Fd) {
     }
 
     gui_state: Gui_State
+    reset_shown_mimes(&gui_state) // zero would mean "mime 0", not "no override"
     gui_state.client_fd = client_fd
 
     // We need to fetch registers before `gui_init` in order to properly size it.
