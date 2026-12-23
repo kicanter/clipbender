@@ -69,6 +69,7 @@ PANEL_MIME_COLUMN_WIDTH :: 192 // 16 chars of mime + ` +##` + pill padding, at 9
 PANEL_TIME_COLUMN_WIDTH :: 90 // sized for widest possible date (`YYYY-MM-DD`, 90px)
 MIME_LABEL_CHARS :: 16 // what the pill elides to, leaving room for the `+N` beside it
 MIME_PILL_PAD :: 6 // inside the pill, either side of the mime
+MIME_COUNT_GAP :: 6 // between the pill and the `+N` beside it
 
 // A line under the rows showing the keys typed so far (maybe used for other things like vim's status line in the
 // future?).
@@ -1333,9 +1334,9 @@ draw_register :: proc(gui_state: ^Gui_State, reg_id: lib.Reg_Id, cols: Row_Colum
             pango.pango_layout_set_text(fb.layout, raw_data(extra), i32(len(extra)))
             extra_width: i32
             pango.pango_layout_get_pixel_size(fb.layout, &extra_width, nil)
-            // Against the column's right edge, so the counts line up down the panel however wide each pill is.
-            extra_x := cols.mime_x + PANEL_MIME_COLUMN_WIDTH - f64(extra_width)
-            if extra_x >= cols.mime_x + pill_width + MIME_PILL_PAD {
+            // Additional mime count goes to the right of the selected mime.
+            extra_x := cols.mime_x + pill_width + MIME_COUNT_GAP
+            if extra_x + f64(extra_width) <= cols.mime_x + PANEL_MIME_COLUMN_WIDTH {
                 draw_text(gui_state, extra, extra_x, text_y, FG_DIM)
             }
         }
@@ -1661,13 +1662,14 @@ draw_pending_keys :: proc(gui_state: ^Gui_State, cols: Row_Columns) {
     kb := gui_state.kb
     if kb.pending_len == 0 {return}
 
+    fb := &gui_state.frame_buf
+    y := f64(fb.height) - PANEL_MARGIN - TEXT_PADDING_Y - FOOTER_HEIGHT + ROW_PAD
+
     keys := ""
     for chord in kb.pending[:kb.pending_len] {
         keys = fmt.tprintf("%s%s", keys, format_chord(chord))
     }
 
-    fb := &gui_state.frame_buf
-    y := f64(fb.height) - PANEL_MARGIN - TEXT_PADDING_Y - FOOTER_HEIGHT + ROW_PAD
     draw_text_clipped(gui_state, keys, cols.left, y, cols.right - cols.left, FG_DIM)
 }
 
