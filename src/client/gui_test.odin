@@ -420,8 +420,13 @@ test_scroll_clamps_at_both_ends :: proc(t: ^testing.T) {
     // Three rows in a panel that fits two, so exactly one row of travel.
     gui_state := fake_state(
         {lib.reg_id_from_clipboard_index(0), lib.reg_id_from_clipboard_index(1), lib.reg_id_from_clipboard_index(2)},
-        // Plus the divider budget `visible_row_count` reserves, or the panel only fits one row.
-        uint(2 * ROW_HEIGHT + (len(Reg_Category) - 1) * HORZ_RULE_GAP + 2 * (PANEL_MARGIN + TEXT_PADDING_Y)),
+        // Plus the divider budget `visible_row_count` reserves and the footer line, or the panel fits fewer rows.
+        uint(
+            2 * ROW_HEIGHT +
+            (len(Reg_Category) - 1) * HORZ_RULE_GAP +
+            2 * (PANEL_MARGIN + TEXT_PADDING_Y) +
+            FOOTER_HEIGHT,
+        ),
     )
     defer free_fake_state(&gui_state)
     testing.expectf(
@@ -599,7 +604,7 @@ test_column_widths_fit_their_widest_content :: proc(t: ^testing.T) {
 
 @(test)
 test_popup_height_fits_the_populated_set :: proc(t: ^testing.T) {
-    chrome :: 2 * (PANEL_MARGIN + TEXT_PADDING_Y)
+    chrome :: 2 * (PANEL_MARGIN + TEXT_PADDING_Y) + FOOTER_HEIGHT
 
     // Three rows means three rows of height, not a fixed 900.
     three := fake_state(
@@ -870,4 +875,32 @@ test_reveal_scrolls_an_offscreen_register_into_view :: proc(t: ^testing.T) {
 
     // Already visible, so nothing moves.
     testing.expect(t, !reveal_reg(&gui_state, last), "revealing a visible register should not scroll")
+}
+
+// The footer is the only signal that a sequence is half-typed, so it has to render the buffer in the shape the keymap
+// tables are written in -- Shift excluded, since the character it produced already carries it.
+@(test)
+test_format_chord_reads_like_the_keymap_tables :: proc(t: ^testing.T) {
+    cases := [?]struct {
+        chord: Key_Chord,
+        want:  string,
+    } {
+        {chord('1'), "1"},
+        {chord(xkb.KEYSYM_space), "<Space>"},
+        {chord(xkb.KEYSYM_equal), "="},
+        {chord(xkb.KEYSYM_e, {.Ctrl}), "<C-e>"},
+        {chord(xkb.KEYSYM_Return), "<CR>"},
+        {chord(xkb.KEYSYM_Escape), "<Esc>"},
+        {chord(xkb.KEYSYM_BackSpace), "<BS>"},
+        {chord(xkb.KEYSYM_Delete), "<Del>"},
+        {chord(xkb.KEYSYM_bracketleft, {.Ctrl}), "<C-[>"},
+        // Shift shows only where it does not change the key, as in vim.
+        {chord(xkb.KEYSYM_Up, {.Shift}), "<S-Up>"},
+        // `@` arrives with Shift held; showing `<S-@>` would be noise.
+        {chord(xkb.KEYSYM_at, {.Shift}), "@"},
+    }
+    for c in cases {
+        got := format_chord(c.chord)
+        testing.expectf(t, got == c.want, "chord %v rendered as %q, want %q", c.chord, got, c.want)
+    }
 }

@@ -70,6 +70,10 @@ PANEL_TIME_COLUMN_WIDTH :: 90 // sized for widest possible date (`YYYY-MM-DD`, 9
 MIME_LABEL_CHARS :: 16 // what the pill elides to, leaving room for the `+N` beside it
 MIME_PILL_PAD :: 6 // inside the pill, either side of the mime
 
+// A line under the rows showing the keys typed so far (maybe used for other things like vim's status line in the
+// future?).
+FOOTER_HEIGHT :: ROW_HEIGHT
+
 // Dividers between register categories.
 RULE_FG :: Rgba{0x4C / 255.0, 0x56 / 255.0, 0x6A / 255.0, 0xFF / 255.0} // dimmed
 HORZ_RULE_HEIGHT :: 1
@@ -1367,7 +1371,7 @@ populated_regs :: proc(gui_state: ^Gui_State, reg_ids: []lib.Reg_Id) -> (count: 
 
 // How many rows fit in the panel.
 visible_row_count :: proc(gui_state: ^Gui_State) -> int {
-    usable := int(gui_state.frame_buf.height) - 2 * (PANEL_MARGIN + TEXT_PADDING_Y)
+    usable := int(gui_state.frame_buf.height) - 2 * (PANEL_MARGIN + TEXT_PADDING_Y) - FOOTER_HEIGHT
     if usable < ROW_HEIGHT {return 0}
 
     // Reserve only the dividers that can actually appear.
@@ -1537,7 +1541,7 @@ group_breaks :: proc(rows: []lib.Reg_Id) -> (count: int) {
 popup_height :: proc(gui_state: ^Gui_State) -> uint {
     buf: [lib.MAX_REGS]lib.Reg_Id
     rows := populated_regs(gui_state, buf[:])
-    chrome := 2 * (PANEL_MARGIN + TEXT_PADDING_Y)
+    chrome := 2 * (PANEL_MARGIN + TEXT_PADDING_Y) + FOOTER_HEIGHT
     rules := group_breaks(buf[:rows]) * HORZ_RULE_GAP
     // At least one row, so an empty register set still produces a visible panel rather than a sliver.
     return uint(clamp(chrome + max(rows, 1) * ROW_HEIGHT + rules, chrome + ROW_HEIGHT, POPUP_MAX_HEIGHT))
@@ -1607,6 +1611,64 @@ rounded_rect :: proc(ctx: ^cairo.Context, x, y, width, height, radius: f64) {
     cairo.cairo_arc(ctx, x + radius, y + height - radius, radius, TAU / 4, TAU / 2) // bottom-left
     cairo.cairo_arc(ctx, x + radius, y + radius, radius, TAU / 2, 3 * TAU / 4) // top-left
     cairo.cairo_close_path(ctx)
+}
+
+// How a chord reads in the footer, using vim's notation.
+//
+// Shift only appears on a named key, matching vim: `<S-Up>` needs it because Shift does not change the key, while
+// `Shift+a` is just `A` and `@` is just `@`.
+format_chord :: proc(chord: Key_Chord) -> string {
+    named := ""
+    switch chord.keysym {
+    case xkb.KEYSYM_space:
+        named = "Space"
+    case xkb.KEYSYM_Return:
+        named = "CR"
+    case xkb.KEYSYM_Escape:
+        named = "Esc"
+    case xkb.KEYSYM_BackSpace:
+        named = "BS"
+    case xkb.KEYSYM_Delete:
+        named = "Del"
+    case xkb.KEYSYM_Up:
+        named = "Up"
+    case xkb.KEYSYM_Down:
+        named = "Down"
+    case xkb.KEYSYM_Left:
+        named = "Left"
+    case xkb.KEYSYM_Right:
+        named = "Right"
+    case xkb.KEYSYM_Home:
+        named = "Home"
+    case xkb.KEYSYM_End:
+        named = "End"
+    }
+
+    mods := ""
+    if .Ctrl in chord.mods {mods = fmt.tprintf("%sC-", mods)}
+    if .Shift in chord.mods && named != "" {mods = fmt.tprintf("%sS-", mods)}
+    if .Meta in chord.mods {mods = fmt.tprintf("%sM-", mods)}
+    if .Super in chord.mods {mods = fmt.tprintf("%sD-", mods)}
+
+    if named != "" {return fmt.tprintf("<%s%s>", mods, named)}
+    if mods != "" {return fmt.tprintf("<%s%c>", mods, rune(chord.keysym))}
+    if chord.keysym >= 0x20 && chord.keysym <= 0x7E {return fmt.tprintf("%c", rune(chord.keysym))}
+    return fmt.tprintf("<0x%x>", u32(chord.keysym))
+}
+
+// The keys typed so far. Draws nothing when the buffer is empty, leaving the reserved line blank.
+draw_pending_keys :: proc(gui_state: ^Gui_State, cols: Row_Columns) {
+    kb := gui_state.kb
+    if kb.pending_len == 0 {return}
+
+    keys := ""
+    for chord in kb.pending[:kb.pending_len] {
+        keys = fmt.tprintf("%s%s", keys, format_chord(chord))
+    }
+
+    fb := &gui_state.frame_buf
+    y := f64(fb.height) - PANEL_MARGIN - TEXT_PADDING_Y - FOOTER_HEIGHT + ROW_PAD
+    draw_text_clipped(gui_state, keys, cols.left, y, cols.right - cols.left, FG_DIM)
 }
 
 // Draw the open mime list over the rows beneath its own. `anchor_y` is where the caller actually drew the register's
@@ -1704,6 +1766,7 @@ gui_render :: proc(gui_state: ^Gui_State) {
 
     cairo.cairo_set_source_rgba(fb.ctx, expand_values(FG))
     draw_all_registers(gui_state, PANEL_MARGIN + TEXT_PADDING_X, PANEL_MARGIN + TEXT_PADDING_Y)
+    draw_pending_keys(gui_state, row_columns(gui_state))
 
     // The compositor reads the mapped memory directly, so pending drawing has to be flushed before it does.
     cairo.cairo_surface_flush(fb.surface)
