@@ -903,3 +903,46 @@ test_format_chord_reads_like_the_keymap_tables :: proc(t: ^testing.T) {
         testing.expectf(t, got == c.want, "chord %v rendered as %q, want %q", c.chord, got, c.want)
     }
 }
+
+// A divider is a row tall and spends a slot like a register, so the content fills the same height at every offset.
+// Budgeting dividers over the whole set while drawing only those inside the window shrank the content by a slot each
+// time one scrolled off, which walked the bottom arrow up the panel.
+@(test)
+test_content_height_holds_still_while_scrolling :: proc(t: ^testing.T) {
+    // Spans every category, so dividers cross the window as it moves.
+    populated: [dynamic]lib.Reg_Id
+    defer delete(populated)
+    append(&populated, lib.SELECTION_CLIPBOARD, lib.SELECTION_PRIMARY)
+    for i in 0 ..< u8(lib.RECENCY_SIZE) {append(&populated, lib.reg_id_from_clipboard_index(i))}
+    for i in 0 ..< u8(lib.RECENCY_SIZE) {append(&populated, lib.reg_id_from_primary_index(i))}
+    for i in 0 ..< u8(6) {append(&populated, lib.reg_id_from_named_index(i))}
+
+    gui_state := fake_state(populated[:], uint(8 * ROW_HEIGHT + 2 * (PANEL_MARGIN + TEXT_PADDING_Y) + FOOTER_HEIGHT))
+    defer free_fake_state(&gui_state)
+
+    slots := slot_capacity(&gui_state)
+    testing.expect(t, scroll_bands_shown(&gui_state), "fixture must overflow")
+
+    // Walk every offset and confirm the drawn height never exceeds the slots, and fills them whenever rows remain.
+    for from in 0 ..= max_scroll_row(&gui_state) {
+        rows := visible_span(populated[:], from, slots)
+        dividers := 0
+        for i in from + 1 ..< from + rows {
+            if reg_category_from_id(populated[i]) != reg_category_from_id(populated[i - 1]) {dividers += 1}
+        }
+        used := rows + dividers
+        testing.expectf(t, used <= slots, "offset %d draws %d slots of %d", from, used, slots)
+        // At most one slot goes unused: a divider and the register beneath it cannot be split across the budget, so a
+        // single slot can be left over when that pair does not fit. More than one means dividers are being budgeted
+        // for rows outside the window again, which is what walked the bottom arrow up the panel.
+        if from + rows < len(populated) {
+            testing.expectf(
+                t,
+                slots - used <= 1,
+                "offset %d leaves %d slots blank with rows still below",
+                from,
+                slots - used,
+            )
+        }
+    }
+}

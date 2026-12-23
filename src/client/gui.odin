@@ -1370,27 +1370,56 @@ populated_regs :: proc(gui_state: ^Gui_State, reg_ids: []lib.Reg_Id) -> (count: 
     return count
 }
 
-// How many rows fit in the panel.
-visible_row_count :: proc(gui_state: ^Gui_State) -> int {
+// Row-height slots the panel has for content.
+slot_capacity :: proc(gui_state: ^Gui_State) -> int {
     usable := int(gui_state.frame_buf.height) - 2 * (PANEL_MARGIN + TEXT_PADDING_Y) - FOOTER_HEIGHT
     if usable < ROW_HEIGHT {return 0}
 
-    // Reserve only the dividers that can actually appear.
+    slots := usable / ROW_HEIGHT
     buf: [lib.MAX_REGS]lib.Reg_Id
     total := populated_regs(gui_state, buf[:])
-    usable -= group_breaks(buf[:total]) * HORZ_RULE_GAP
+    // Fits whole only if every register and every divider it needs has a slot, and then no arrow band exists.
+    if total + group_breaks(buf[:total]) <= slots {return slots}
+    return max(1, slots - 2) // overflowing, so both arrow bands hold a slot each
+}
 
-    rows := max(1, usable / ROW_HEIGHT)
-    if total <= rows {return rows}     // fits whole, so no arrow bands exist to reserve
+// Registers drawable from `from` onward, with each divider between them spending a slot too.
+visible_span :: proc(regs: []lib.Reg_Id, from, slots: int) -> int {
+    used, count := 0, 0
+    for i in from ..< len(regs) {
+        need := 1
+        if i > from && reg_category_from_id(regs[i]) != reg_category_from_id(regs[i - 1]) {need += 1}
+        if used + need > slots {break}
+        used += need
+        count += 1
+    }
+    return count
+}
 
-    // Overflowing, so both arrow bands are reserved for the whole time the set overflows.
-    return max(1, (usable - 2 * ROW_HEIGHT) / ROW_HEIGHT)
+// Rows visible at the current offset.
+visible_row_count :: proc(gui_state: ^Gui_State) -> int {
+    buf: [lib.MAX_REGS]lib.Reg_Id
+    total := populated_regs(gui_state, buf[:])
+    return visible_span(buf[:total], min(gui_state.scroll_row, max(0, total - 1)), slot_capacity(gui_state))
+}
+
+// Furthest offset that still reaches the last register. Found by walking back from the end rather than subtracting a
+// row count, since how many fit depends on which dividers land in the window.
+max_scroll_row :: proc(gui_state: ^Gui_State) -> int {
+    buf: [lib.MAX_REGS]lib.Reg_Id
+    total := populated_regs(gui_state, buf[:])
+    slots := slot_capacity(gui_state)
+    for from := 0; from < total; from += 1 {
+        if from + visible_span(buf[:total], from, slots) >= total {return from}
+    }
+    return max(0, total - 1)
 }
 
 // Whether the panel carries the arrow bands at all, which is a property of the register count.
 scroll_bands_shown :: proc(gui_state: ^Gui_State) -> bool {
     buf: [lib.MAX_REGS]lib.Reg_Id
-    return populated_regs(gui_state, buf[:]) > visible_row_count(gui_state)
+    total := populated_regs(gui_state, buf[:])
+    return total + group_breaks(buf[:total]) > slot_capacity(gui_state) + 2
 }
 
 // Drop the operand highlight, for when the sequence resolves or dies.
@@ -1439,11 +1468,8 @@ half_page_rows :: proc(gui_state: ^Gui_State) -> int {
 // Move the viewport, clamped so the last row can reach the bottom but no further. Returns whether anything moved, so
 // the caller can skip a redraw that would paint the same pixels.
 scroll_by :: proc(gui_state: ^Gui_State, rows: int) -> bool {
-    buf: [lib.MAX_REGS]lib.Reg_Id
-    total := populated_regs(gui_state, buf[:])
-    max_scroll := max(0, total - visible_row_count(gui_state))
-
     prev := gui_state.scroll_row
+    max_scroll := max_scroll_row(gui_state)
     gui_state.scroll_row = clamp(gui_state.scroll_row + rows, 0, max_scroll)
     return gui_state.scroll_row != prev
 }
@@ -1454,15 +1480,14 @@ draw_all_registers :: proc(gui_state: ^Gui_State, x: f64, y: f64) {
     regs := buf[:populated_regs(gui_state, buf[:])]
 
     // Clamp here too since the rendered regs can shrink or grow.
-    max_scroll := max(0, len(regs) - visible_row_count(gui_state))
-    gui_state.scroll_row = clamp(gui_state.scroll_row, 0, max_scroll)
+    gui_state.scroll_row = clamp(gui_state.scroll_row, 0, max_scroll_row(gui_state))
 
     cols := row_columns(gui_state)
     // Calculate time only once for the entire frame so every register compares its time to the same thing.
     now := time.time_to_unix(time.now())
 
     cursor_y := y
-    end := min(len(regs), gui_state.scroll_row + visible_row_count(gui_state))
+    end := min(len(regs), gui_state.scroll_row + visible_span(regs, gui_state.scroll_row, slot_capacity(gui_state)))
     visible := regs[gui_state.scroll_row:end]
     fb := &gui_state.frame_buf
 
@@ -1497,8 +1522,11 @@ draw_all_registers :: proc(gui_state: ^Gui_State, x: f64, y: f64) {
     }
 
     if bands {
-        draw_scroll_arrow(gui_state, cols, cursor_y, "\u25BC", gui_state.scroll_row + len(visible) < len(regs))
-        cursor_y += ROW_HEIGHT
+        // Anchored to the panel rather than to where the rows ended. A divider and the register under it cannot be
+        // split across the slot budget, so up to one slot can go unfilled -- hanging the arrow off the last row would
+        // let that slack walk it up and down as the viewport moves.
+        band_y := f64(fb.height) - PANEL_MARGIN - TEXT_PADDING_Y - FOOTER_HEIGHT - ROW_HEIGHT
+        draw_scroll_arrow(gui_state, cols, band_y, "\u25BC", gui_state.scroll_row + len(visible) < len(regs))
     }
 
     // Draw mime list over top of main panel if needed.
