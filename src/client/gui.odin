@@ -77,8 +77,8 @@ FOOTER_HEIGHT :: ROW_HEIGHT
 // Dividers between register categories.
 RULE_FG :: Rgba{0x4C / 255.0, 0x56 / 255.0, 0x6A / 255.0, 0xFF / 255.0} // dimmed
 HORZ_RULE_HEIGHT :: 1
-HORZ_RULE_GAP :: 7 // vertical room a horz divider claims, split above and below the line
-FOOTER_RULE_INSET :: 4 // each end of the footer's rule, so it stops short of the text columns
+HORZ_RULE_GAP :: ROW_HEIGHT // vertical room a horz divider claims, split above and below the line
+RULE_INSET :: 4 // each end of a horizontal rule
 
 REGNAME_BG :: Rgba{0x43 / 255.0, 0x4C / 255.0, 0x5E / 255.0, 0xFF / 255.0}
 REGNAME_ACTIVE_BG :: Rgba{0x5E / 255.0, 0x81 / 255.0, 0xAC / 255.0, 0xFF / 255.0}
@@ -1462,7 +1462,13 @@ draw_all_registers :: proc(gui_state: ^Gui_State, x: f64, y: f64) {
         if i > 0 && reg_category_from_id(id) != reg_category_from_id(visible[i - 1]) {
             cursor_y += HORZ_RULE_GAP / 2
             cairo.cairo_set_source_rgba(fb.ctx, expand_values(RULE_FG))
-            cairo.cairo_rectangle(fb.ctx, PANEL_MARGIN, cursor_y, f64(fb.width) - 2 * PANEL_MARGIN, HORZ_RULE_HEIGHT)
+            cairo.cairo_rectangle(
+                fb.ctx,
+                cols.left + RULE_INSET,
+                cursor_y,
+                cols.right - cols.left - 2 * RULE_INSET,
+                HORZ_RULE_HEIGHT,
+            )
             cairo.cairo_fill(fb.ctx)
             cursor_y += HORZ_RULE_GAP - HORZ_RULE_GAP / 2
         }
@@ -1633,9 +1639,9 @@ draw_footer :: proc(gui_state: ^Gui_State, cols: Row_Columns) {
     cairo.cairo_set_source_rgba(fb.ctx, expand_values(RULE_FG))
     cairo.cairo_rectangle(
         fb.ctx,
-        cols.left + FOOTER_RULE_INSET,
+        cols.left + RULE_INSET,
         y - ROW_PAD,
-        cols.right - cols.left - 2 * FOOTER_RULE_INSET,
+        cols.right - cols.left - 2 * RULE_INSET,
         HORZ_RULE_HEIGHT,
     )
     cairo.cairo_fill(fb.ctx)

@@ -420,13 +420,9 @@ test_scroll_clamps_at_both_ends :: proc(t: ^testing.T) {
     // Three rows in a panel that fits two, so exactly one row of travel.
     gui_state := fake_state(
         {lib.reg_id_from_clipboard_index(0), lib.reg_id_from_clipboard_index(1), lib.reg_id_from_clipboard_index(2)},
-        // Plus the divider budget `visible_row_count` reserves and the footer line, or the panel fits fewer rows.
-        uint(
-            2 * ROW_HEIGHT +
-            (len(Reg_Category) - 1) * HORZ_RULE_GAP +
-            2 * (PANEL_MARGIN + TEXT_PADDING_Y) +
-            FOOTER_HEIGHT,
-        ),
+        // Exactly two rows' worth. All three registers are in the clipboard ring, so no divider renders and
+        // `visible_row_count` reserves nothing for one -- padding by the worst-case budget would fit extra rows.
+        uint(2 * ROW_HEIGHT + 2 * (PANEL_MARGIN + TEXT_PADDING_Y) + FOOTER_HEIGHT),
     )
     defer free_fake_state(&gui_state)
     testing.expectf(
