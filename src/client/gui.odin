@@ -78,7 +78,11 @@ FOOTER_HEIGHT :: ROW_HEIGHT
 RULE_FG :: Rgba{0x4C / 255.0, 0x56 / 255.0, 0x6A / 255.0, 0xFF / 255.0} // dimmed
 HORZ_RULE_HEIGHT :: 1
 HORZ_RULE_GAP :: ROW_HEIGHT // vertical room a horz divider claims, split above and below the line
-RULE_INSET :: 4 // each end of a horizontal rule
+RULE_INSET :: 4 // each end of a category divider
+
+// Footer-specific stuff: full interior width, two pixels, and brighter.
+FOOTER_RULE_FG :: Rgba{0x6A / 255.0, 0x74 / 255.0, 0x8C / 255.0, 0xFF / 255.0}
+FOOTER_RULE_HEIGHT :: 2
 
 REGNAME_BG :: Rgba{0x43 / 255.0, 0x4C / 255.0, 0x5E / 255.0, 0xFF / 255.0}
 REGNAME_ACTIVE_BG :: Rgba{0x5E / 255.0, 0x81 / 255.0, 0xAC / 255.0, 0xFF / 255.0}
@@ -1697,15 +1701,9 @@ draw_footer :: proc(gui_state: ^Gui_State, cols: Row_Columns) {
     fb := &gui_state.frame_buf
     y := f64(fb.height) - PANEL_MARGIN - TEXT_PADDING_Y - FOOTER_HEIGHT + ROW_PAD
 
-    // A rule marks the footer off from the rows.
-    cairo.cairo_set_source_rgba(fb.ctx, expand_values(RULE_FG))
-    cairo.cairo_rectangle(
-        fb.ctx,
-        cols.left + RULE_INSET,
-        y - ROW_PAD,
-        cols.right - cols.left - 2 * RULE_INSET,
-        HORZ_RULE_HEIGHT,
-    )
+    // Draw horz rule to separate footer.
+    cairo.cairo_set_source_rgba(fb.ctx, expand_values(FOOTER_RULE_FG))
+    cairo.cairo_rectangle(fb.ctx, PANEL_MARGIN, y - ROW_PAD, f64(fb.width) - 2 * PANEL_MARGIN, FOOTER_RULE_HEIGHT)
     cairo.cairo_fill(fb.ctx)
 
     kb := gui_state.kb
