@@ -162,14 +162,26 @@ test_keymap_unwind_matches_in_any_mode :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_keymap_mime_list_is_chord_only :: proc(t: ^testing.T) {
-    // `j` is a cursor key here and a register name in MAIN -- the same keysym, different table.
-    keymap, _, st := resolve_keymap(MIME_LIST_KEYMAPS, {chord(xkb.KEYSYM_j)})
-    testing.expect(t, st == .Hit)
-    testing.expect(t, keymap.action == .Cursor_Down)
+test_keymap_mime_list_addresses_by_index :: proc(t: ^testing.T) {
+    // The same keysym means a register in MAIN and a mime index in MIME_LIST, which is why each activity has its own
+    // table.
+    cases := [?]struct {
+        press: xkb.Keysym,
+        want:  int,
+    }{{'0', 0}, {'3', 3}, {'9', 9}}
+    for c in cases {
+        keymap, captures, st := resolve_keymap(MIME_LIST_KEYMAPS, {chord(c.press)})
+        testing.expectf(t, st == .Hit, "`%c` should address a mime, got %v", rune(c.press), st)
+        testing.expect(t, keymap.action == .Set_Mime)
+        testing.expectf(t, captures.mime == c.want, "`%c` is index %d, got %d", rune(c.press), c.want, captures.mime)
+    }
 
-    _, _, miss := resolve_keymap(MIME_LIST_KEYMAPS, {chord('3')})
-    testing.expectf(t, miss == .Miss, "digits address nothing in a mime list, got %v", miss)
+    // Only digits address a mime. Letters used to, and an eleventh mime is deliberately unreachable -- see
+    // `MAX_ADDRESSABLE_MIMES`.
+    for press in ([?]xkb.Keysym{'a', 'z', '!', '-', xkb.KEYSYM_space, xkb.KEYSYM_Return}) {
+        _, _, miss := resolve_keymap(MIME_LIST_KEYMAPS, {chord(press)})
+        testing.expectf(t, miss == .Miss, "`%v` is not a mime index, got %v", press, miss)
+    }
 }
 
 @(test)
@@ -193,14 +205,13 @@ test_activity_focus_selects_its_own_keymaps :: proc(t: ^testing.T) {
     testing.expectf(t, browsing_keymap.action == .Set_Reg, "`j` is register j in MAIN, got %v", browsing_keymap.action)
     testing.expect(t, browsing_captures.regs[0] == lib.reg_id_from_named_index('j' - 'a'))
 
-    mime_list_keymap, _, mime_list_status := resolve_keymap(keymaps_for(.Mime_List), {chord('j')})
-    testing.expect(t, mime_list_status == .Hit)
-    testing.expectf(
-        t,
-        mime_list_keymap.action == .Cursor_Down,
-        "`j` moves the cursor in MIME_LIST, got %v",
-        mime_list_keymap.action,
-    )
+    _, _, mime_list_status := resolve_keymap(keymaps_for(.Mime_List), {chord('j')})
+    testing.expectf(t, mime_list_status == .Miss, "`j` addresses nothing in MIME_LIST, got %v", mime_list_status)
+
+    mime_keymap, mime_captures, mime_status := resolve_keymap(keymaps_for(.Mime_List), {chord('2')})
+    testing.expect(t, mime_status == .Hit)
+    testing.expect(t, mime_keymap.action == .Set_Mime)
+    testing.expect(t, mime_captures.mime == 2)
 }
 
 @(test)
@@ -290,6 +301,8 @@ test_binding_bounds :: proc(t: ^testing.T) {
                 case Reg_Token:
                     presses += lib.MAX_REG_NAME_LEN
                     captures += 1
+                case Mime_Index_Token:
+                    presses += 1
                 }
             }
             testing.expectf(
@@ -325,6 +338,8 @@ test_max_presses_covers_every_binding :: proc(t: ^testing.T) {
                     presses += 1
                 case Reg_Token:
                     presses += lib.MAX_REG_NAME_LEN
+                case Mime_Index_Token:
+                    presses += 1
                 }
             }
             testing.expectf(

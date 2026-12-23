@@ -45,6 +45,7 @@ DROPDOWN_BG :: Rgba{0x3B / 255.0, 0x42 / 255.0, 0x52 / 255.0, 0xFF / 255.0}
 DROPDOWN_SELECTED :: Rgba{0x5E / 255.0, 0x81 / 255.0, 0xAC / 255.0, 0xFF / 255.0}
 DROPDOWN_RADIUS :: 8
 DROPDOWN_PAD :: 8 // inside the dropdown's own edge
+MIME_INDEX_WIDTH :: 18 // index digit plus the gap to the mime it labels
 DROPDOWN_INDENT :: 40 // from the panel's text column, so it reads as hanging off its row
 
 // Font as a fontconfig pattern.
@@ -77,8 +78,7 @@ FG_DIM :: Rgba{0xA0 / 255.0, 0xA8 / 255.0, 0xB8 / 255.0, 0xFF / 255.0}
 
 // State of the open mime list. `cursor` indexes `reg`'s mimes and is clamped to that count, never wrapped.
 Mime_List_State :: struct {
-    reg:    lib.Reg_Id,
-    cursor: u16,
+    reg: lib.Reg_Id,
 }
 
 Frame_Buffer :: struct {
@@ -170,10 +170,26 @@ Key_Chord :: struct {
 // one near-duplicate entry each.
 Reg_Token :: struct {}
 
+// A mime in the open list, addressed by the index character drawn beside it.
+Mime_Index_Token :: struct {}
+
 // A single token in a binding's sequence, either the literal chord or we matched a register token name.
 Key_Token :: union {
     Key_Chord,
     Reg_Token,
+    Mime_Index_Token,
+}
+
+// Mimes are addressed by the index drawn beside them, a single digit only.
+//
+// HACK: only ten total mimes are addressable right now. We need to figure out a solution that lets the user choose
+// mimes with index > 9 but still maintains consistency with the rest of the UX.
+MAX_ADDRESSABLE_MIMES :: 10
+
+// The index a digit stands for.
+mime_index_from_keysym :: proc(keysym: xkb.Keysym) -> (index: int, ok: bool) {
+    if keysym < '0' || keysym > '9' {return 0, false}
+    return int(keysym - '0'), true
 }
 
 // The action a resolved binding carries out.
@@ -187,9 +203,7 @@ Action :: enum u8 {
     Scroll_Half_Page_Up,
     Scroll_Page_Down,
     Scroll_Page_Up,
-    Cursor_Down,
-    Cursor_Up,
-    Commit,
+    Set_Mime,
     Unwind,
 }
 
@@ -215,15 +229,7 @@ MAIN_KEYMAPS := []Keymap {
 }
 
 // All literal navigation chords.
-MIME_LIST_KEYMAPS := []Keymap {
-    {{Key_Chord{{}, xkb.KEYSYM_j}}, .Cursor_Down},
-    {{Key_Chord{{}, xkb.KEYSYM_Down}}, .Cursor_Down},
-    {{Key_Chord{{.Ctrl}, xkb.KEYSYM_n}}, .Cursor_Down},
-    {{Key_Chord{{}, xkb.KEYSYM_k}}, .Cursor_Up},
-    {{Key_Chord{{}, xkb.KEYSYM_Up}}, .Cursor_Up},
-    {{Key_Chord{{.Ctrl}, xkb.KEYSYM_p}}, .Cursor_Up},
-    {{Key_Chord{{}, xkb.KEYSYM_Return}}, .Commit},
-}
+MIME_LIST_KEYMAPS := []Keymap{{{Mime_Index_Token{}}, .Set_Mime}}
 
 // Unwind one level e.g. close mime list, drop pending key sequence, or dismiss the popup otherwise. Always matched
 // against the current key press independent of the pending sequence.
@@ -264,6 +270,7 @@ Captures :: struct {
     regs: [MAX_CAPTURES]lib.Reg_Id,
     mods: [MAX_CAPTURES]Modifier_Flags,
     len:  u8,
+    mime: int, // index a `Mime_Index_Token` matched, meaningful only to `Set_Mime`
 }
 
 // From the captures of a keymap, return the needed values to invoke a set command through the daemon, i.e. a register
@@ -362,6 +369,14 @@ match_keymap :: proc(keymap: Keymap, presses: []Key_Chord) -> (captures: Capture
             captures.mods[captures.len] = mods
             captures.len += 1
             press_index += consumed // advance the press index by the number we had to consume during parsing
+        // or read the index character of a mime in the open list
+        case Mime_Index_Token:
+            _ = tok
+            if presses[press_index].mods - {.Shift} != {} {return captures, .Miss}
+            index, ok := mime_index_from_keysym(presses[press_index].keysym)
+            if !ok {return captures, .Miss}
+            captures.mime = index
+            press_index += 1
         }
     }
     if press_index < len(presses) {return captures, .Miss}     // input left over
@@ -590,12 +605,12 @@ send_clear_reg :: proc(gui_state: ^Gui_State, reg: lib.Reg_Id) {
 
 // Render the chosen mime's blob in place of the row's current one. Note: this doesn't mutate the clipboard at all until
 // the user invokes the action to set a register/clipboard.
-commit_mime :: proc(gui_state: ^Gui_State) {
+commit_mime :: proc(gui_state: ^Gui_State, index: int) {
     reg := gui_state.mime_list.reg
     entry := gui_state.regs[reg]
-    repr_index, mime, ok := mime_at(entry, int(gui_state.mime_list.cursor))
+    repr_index, mime, ok := mime_at(entry, index)
     if !ok {
-        log.errorf("mime cursor %d is past the end for `%s`", gui_state.mime_list.cursor, lib.reg_id_to_string(reg))
+        log.errorf("mime %d is past the end for `%s`", index, lib.reg_id_to_string(reg))
         gui_state.activity_focus = .Main
         gui_render(gui_state)
         return
@@ -604,7 +619,7 @@ commit_mime :: proc(gui_state: ^Gui_State) {
     // If same repr, there's nothing we need to fetch, we're already seeing the correct data.
     if lib.resp_reg_selected(entry) != nil && repr_index == int(entry.selected) {
         log.debugf("`%s` already showing repr %d (`%s`)", lib.reg_id_to_string(reg), repr_index, mime)
-        gui_state.shown_mime[reg] = i32(gui_state.mime_list.cursor)
+        gui_state.shown_mime[reg] = i32(index)
     } else if err := fetch_reg_mime(gui_state, reg, mime); err != nil {
         log.errorf("%s", err.?)
         // TODO: red flash and the row keeps showing its previous mime
@@ -652,8 +667,7 @@ perform_action :: proc(gui_state: ^Gui_State, keymap: Keymap, captures: Captures
         }
         // Open on whichever mime the row is already showing, so committing without moving is a no-op.
         gui_state.mime_list = {
-            reg    = reg,
-            cursor = u16(shown_mime_index(gui_state, reg)),
+            reg = reg,
         }
         gui_state.activity_focus = .Mime_List
         gui_render(gui_state)
@@ -669,27 +683,11 @@ perform_action :: proc(gui_state: ^Gui_State, keymap: Keymap, captures: Captures
         if scroll_by(gui_state, visible_row_count(gui_state)) {gui_render(gui_state)}
     case .Scroll_Page_Up:
         if scroll_by(gui_state, -visible_row_count(gui_state)) {gui_render(gui_state)}
-    case .Cursor_Down:
-        if move_mime_cursor(gui_state, 1) {gui_render(gui_state)}
-    case .Cursor_Up:
-        if move_mime_cursor(gui_state, -1) {gui_render(gui_state)}
-    case .Commit:
-        commit_mime(gui_state)
+    case .Set_Mime:
+        commit_mime(gui_state, captures.mime)
     case .Unwind:
         unwind(gui_state)
     }
-}
-
-// Move the open mime list's cursor, clamped to the register's mime count (as opposed to wrapping). Returns whether it moved,
-// so the caller can skip a redraw that would paint the same pixels.
-move_mime_cursor :: proc(gui_state: ^Gui_State, rows: int) -> bool {
-    total := mime_count(gui_state.regs[gui_state.mime_list.reg])
-    if total == 0 {return false}
-
-    prev := int(gui_state.mime_list.cursor)
-    next := clamp(prev + rows, 0, total - 1)
-    gui_state.mime_list.cursor = u16(next)
-    return next != prev
 }
 
 gui_init_surface :: proc(gui_state: ^Gui_State) {
@@ -1554,6 +1552,7 @@ draw_mime_list :: proc(gui_state: ^Gui_State, rows: []lib.Reg_Id, cols: Row_Colu
     if row_index < 0 {return}     // scrolled out of the window
 
     fb := &gui_state.frame_buf
+    shown := shown_mime_index(gui_state, mime_state.reg)
     // Widest name decides the width, mime list does not elide.
     width := 0.0
     for i in 0 ..< total {
@@ -1569,7 +1568,7 @@ draw_mime_list :: proc(gui_state: ^Gui_State, rows: []lib.Reg_Id, cols: Row_Colu
     // so both axes clamp rather than trusting the content to fit. Width first: the box hangs off the mime pill it
     // expands, shifts left as far as needed, and finally gives up its own width once the widest mime is wider than the
     // text area has room for.
-    box_width := min(width + 2 * DROPDOWN_PAD, cols.right - cols.left)
+    box_width := min(width + 2 * DROPDOWN_PAD + MIME_INDEX_WIDTH, cols.right - cols.left)
     x := clamp(cols.mime_x, cols.left, cols.right - box_width)
 
     box_height := f64(total) * ROW_HEIGHT + 2 * DROPDOWN_PAD
@@ -1598,13 +1597,19 @@ draw_mime_list :: proc(gui_state: ^Gui_State, rows: []lib.Reg_Id, cols: Row_Colu
         if !ok {continue}
         row_y := y + DROPDOWN_PAD + f64(i) * ROW_HEIGHT
 
-        if i == int(mime_state.cursor) {
+        if i == shown {
             rounded_rect(fb.ctx, x + DROPDOWN_PAD / 2, row_y, box_width - DROPDOWN_PAD, PILL_HEIGHT, PILL_RADIUS)
             cairo.cairo_set_source_rgba(fb.ctx, expand_values(DROPDOWN_SELECTED))
             cairo.cairo_fill(fb.ctx)
         }
 
-        draw_text_clipped(gui_state, mime, x + DROPDOWN_PAD, row_y, box_width - 2 * DROPDOWN_PAD, FG)
+        // The index is what the user presses, drawn dim so it reads as a label on the mime rather than part of it.
+        // Past `MAX_ADDRESSABLE_MIMES` the entry is listed without one, because no key reaches it.
+        if i < MAX_ADDRESSABLE_MIMES {
+            draw_text(gui_state, fmt.tprintf("%d", i), x + DROPDOWN_PAD, row_y, FG_DIM)
+        }
+        text_x := x + DROPDOWN_PAD + MIME_INDEX_WIDTH
+        draw_text_clipped(gui_state, mime, text_x, row_y, x + box_width - DROPDOWN_PAD - text_x, FG)
     }
 }
 
