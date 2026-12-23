@@ -67,7 +67,8 @@ PILL_RADIUS :: 5 // radius for pill-style elements
 COL_GAP :: 12
 PANEL_MIME_COLUMN_WIDTH :: 192 // 16 chars of mime + ` +##` + pill padding, at 9px per character
 PANEL_TIME_COLUMN_WIDTH :: 90 // sized for widest possible date (`YYYY-MM-DD`, 90px)
-MIME_LABEL_CHARS :: 16 // what the pill elides to, leaving room for a ` +N` suffix
+MIME_LABEL_CHARS :: 16 // what the pill elides to, leaving room for the `+N` beside it
+MIME_PILL_PAD :: 6 // inside the pill, either side of the mime
 
 // Dividers between register categories.
 RULE_FG :: Rgba{0x4C / 255.0, 0x56 / 255.0, 0x6A / 255.0, 0xFF / 255.0} // dimmed
@@ -1304,28 +1305,36 @@ draw_register :: proc(gui_state: ^Gui_State, reg_id: lib.Reg_Id, cols: Row_Colum
         draw_text_clipped(gui_state, display_data(entry, -1), cols.preview_x, y, cols.preview_width, FG)
     }
 
-    // Render mime pill, with `+N` for N extra mimes the register carries.
+    // Render the mime pill. The pill wraps the mime alone. The count of the others sits outside it, right-aligned in
+    // the column.
     total_mimes := mime_count(entry)
     if total_mimes > 0 {
         _, mime, _ := mime_at(entry, shown_mime_index(gui_state, reg_id))
         // Prefer to elide the mime in the middle after the full type.
         label := lib.elide_mime(mime, MIME_LABEL_CHARS)
-        if total_mimes > 1 {label = fmt.tprintf("%s +%d", label, total_mimes - 1)}
 
         pango.pango_layout_set_text(fb.layout, raw_data(label), i32(len(label)))
-        pill_width, pill_text_height: i32
-        pango.pango_layout_get_pixel_size(fb.layout, &pill_width, &pill_text_height)
-        rounded_rect(
-            fb.ctx,
-            cols.mime_x,
-            y,
-            min(f64(pill_width) + 2 * 6, PANEL_MIME_COLUMN_WIDTH),
-            PILL_HEIGHT,
-            PILL_RADIUS,
-        )
+        pill_text_width, pill_text_height: i32
+        pango.pango_layout_get_pixel_size(fb.layout, &pill_text_width, &pill_text_height)
+        pill_width := min(f64(pill_text_width) + 2 * MIME_PILL_PAD, PANEL_MIME_COLUMN_WIDTH)
+        rounded_rect(fb.ctx, cols.mime_x, y, pill_width, PILL_HEIGHT, PILL_RADIUS)
         cairo.cairo_set_source_rgba(fb.ctx, expand_values(MIME_BG))
         cairo.cairo_fill(fb.ctx)
-        draw_text(gui_state, label, cols.mime_x + 6, y + (PILL_HEIGHT - f64(pill_text_height)) / 2, FG_DIM)
+
+        text_y := y + (PILL_HEIGHT - f64(pill_text_height)) / 2
+        draw_text(gui_state, label, cols.mime_x + MIME_PILL_PAD, text_y, FG_DIM)
+
+        if total_mimes > 1 {
+            extra := fmt.tprintf("+%d", total_mimes - 1)
+            pango.pango_layout_set_text(fb.layout, raw_data(extra), i32(len(extra)))
+            extra_width: i32
+            pango.pango_layout_get_pixel_size(fb.layout, &extra_width, nil)
+            // Against the column's right edge, so the counts line up down the panel however wide each pill is.
+            extra_x := cols.mime_x + PANEL_MIME_COLUMN_WIDTH - f64(extra_width)
+            if extra_x >= cols.mime_x + pill_width + MIME_PILL_PAD {
+                draw_text(gui_state, extra, extra_x, text_y, FG_DIM)
+            }
+        }
     }
 
     // Render time/age, dimmed.
