@@ -1379,7 +1379,18 @@ visible_row_count :: proc(gui_state: ^Gui_State) -> int {
     buf: [lib.MAX_REGS]lib.Reg_Id
     total := populated_regs(gui_state, buf[:])
     usable -= group_breaks(buf[:total]) * HORZ_RULE_GAP
-    return max(1, usable / ROW_HEIGHT)
+
+    rows := max(1, usable / ROW_HEIGHT)
+    if total <= rows {return rows}     // fits whole, so no arrow bands exist to reserve
+
+    // Overflowing, so both arrow bands are reserved for the whole time the set overflows.
+    return max(1, (usable - 2 * ROW_HEIGHT) / ROW_HEIGHT)
+}
+
+// Whether the panel carries the arrow bands at all, which is a property of the register count.
+scroll_bands_shown :: proc(gui_state: ^Gui_State) -> bool {
+    buf: [lib.MAX_REGS]lib.Reg_Id
+    return populated_regs(gui_state, buf[:]) > visible_row_count(gui_state)
 }
 
 // Drop the operand highlight, for when the sequence resolves or dies.
@@ -1454,6 +1465,14 @@ draw_all_registers :: proc(gui_state: ^Gui_State, x: f64, y: f64) {
     end := min(len(regs), gui_state.scroll_row + visible_row_count(gui_state))
     visible := regs[gui_state.scroll_row:end]
     fb := &gui_state.frame_buf
+
+    // A band above the rows and one below, each a row tall, holding the arrow for that direction. Both are reserved for
+    // as long as the set overflows, so the arrow coming and going never moves a row.
+    bands := scroll_bands_shown(gui_state)
+    if bands {
+        draw_scroll_arrow(gui_state, cols, cursor_y, "\u25B2", gui_state.scroll_row > 0)
+        cursor_y += ROW_HEIGHT
+    }
     // Where the mime list's register was actually drawn. Dividers make the row pitch uneven, so this cannot be
     // recomputed from the row index without replaying the whole loop.
     anchor_y := -1.0
@@ -1477,10 +1496,27 @@ draw_all_registers :: proc(gui_state: ^Gui_State, x: f64, y: f64) {
         cursor_y += ROW_HEIGHT
     }
 
+    if bands {
+        draw_scroll_arrow(gui_state, cols, cursor_y, "\u25BC", gui_state.scroll_row + len(visible) < len(regs))
+        cursor_y += ROW_HEIGHT
+    }
+
     // Draw mime list over top of main panel if needed.
     if gui_state.activity_focus == .Mime_List && anchor_y >= 0 {
         draw_mime_list(gui_state, cols, y, anchor_y)
     }
+}
+
+// One arrow band which is a row-tall strip carrying `glyph` centered, drawn only when `active`.
+draw_scroll_arrow :: proc(gui_state: ^Gui_State, cols: Row_Columns, band_y: f64, glyph: string, active: bool) {
+    if !active {return}
+
+    fb := &gui_state.frame_buf
+    pango.pango_layout_set_text(fb.layout, raw_data(glyph), i32(len(glyph)))
+    glyph_width, glyph_height: i32
+    pango.pango_layout_get_pixel_size(fb.layout, &glyph_width, &glyph_height)
+    x := cols.left + (cols.right - cols.left - f64(glyph_width)) / 2
+    draw_text(gui_state, glyph, x, band_y + (ROW_HEIGHT - f64(glyph_height)) / 2, FG_DIM)
 }
 
 // Which category a register belongs to.
@@ -1645,23 +1681,6 @@ draw_footer :: proc(gui_state: ^Gui_State, cols: Row_Columns) {
         HORZ_RULE_HEIGHT,
     )
     cairo.cairo_fill(fb.ctx)
-
-    // Arrows for rows outside the viewport.
-    buf: [lib.MAX_REGS]lib.Reg_Id
-    total := populated_regs(gui_state, buf[:])
-    shown := min(total - gui_state.scroll_row, visible_row_count(gui_state))
-    above := gui_state.scroll_row > 0
-    below := gui_state.scroll_row + shown < total
-    if above || below {
-        marker := ""
-        if above {marker = "\u25B2"}
-        if below {marker = fmt.tprintf("%s%s\u25BC", marker, above ? " " : "")}
-
-        pango.pango_layout_set_text(fb.layout, raw_data(marker), i32(len(marker)))
-        marker_width: i32
-        pango.pango_layout_get_pixel_size(fb.layout, &marker_width, nil)
-        draw_text(gui_state, marker, cols.right - f64(marker_width), y, FG_DIM)
-    }
 
     kb := gui_state.kb
     if kb.pending_len == 0 {return}

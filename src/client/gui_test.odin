@@ -417,29 +417,32 @@ test_populated_regs_skips_empties_and_orders_groups :: proc(t: ^testing.T) {
 
 @(test)
 test_scroll_clamps_at_both_ends :: proc(t: ^testing.T) {
-    // Three rows in a panel that fits two, so exactly one row of travel.
-    gui_state := fake_state(
-        {lib.reg_id_from_clipboard_index(0), lib.reg_id_from_clipboard_index(1), lib.reg_id_from_clipboard_index(2)},
-        // Exactly two rows' worth. All three registers are in the clipboard ring, so no divider renders and
-        // `visible_row_count` reserves nothing for one -- padding by the worst-case budget would fit extra rows.
-        uint(2 * ROW_HEIGHT + 2 * (PANEL_MARGIN + TEXT_PADDING_Y) + FOOTER_HEIGHT),
-    )
+    // The travel is derived from the layout rather than hardcoded. Row capacity moves whenever the chrome does -- the
+    // footer, the divider height and the arrow bands have each changed it -- and a test that pins a row count breaks on
+    // every one of those without saying anything about clamping, which is what it is here to cover.
+    populated: [dynamic]lib.Reg_Id
+    defer delete(populated)
+    for i in 0 ..< u8(lib.RECENCY_SIZE) {append(&populated, lib.reg_id_from_clipboard_index(i))}
+
+    // One category, so no divider renders; short enough that the set cannot fit.
+    gui_state := fake_state(populated[:], uint(4 * ROW_HEIGHT + 2 * (PANEL_MARGIN + TEXT_PADDING_Y) + FOOTER_HEIGHT))
     defer free_fake_state(&gui_state)
-    testing.expectf(
-        t,
-        visible_row_count(&gui_state) == 2,
-        "expected 2 visible rows, got %d",
-        visible_row_count(&gui_state),
-    )
+
+    visible := visible_row_count(&gui_state)
+    max_scroll := len(populated) - visible
+    testing.expectf(t, max_scroll > 0, "fixture must overflow, %d rows visible of %d", visible, len(populated))
 
     testing.expect(t, scroll_by(&gui_state, 1), "first row down should move")
     testing.expect(t, gui_state.scroll_row == 1)
 
+    testing.expect(t, scroll_by(&gui_state, max_scroll), "scrolling to the end should move")
+    testing.expectf(t, gui_state.scroll_row == max_scroll, "expected %d, got %d", max_scroll, gui_state.scroll_row)
+
     testing.expect(t, !scroll_by(&gui_state, 1), "already at the bottom, must report no movement")
-    testing.expect(t, gui_state.scroll_row == 1)
+    testing.expect(t, gui_state.scroll_row == max_scroll)
 
     testing.expect(t, !scroll_by(&gui_state, 50), "a page past the end must clamp, not overshoot")
-    testing.expect(t, gui_state.scroll_row == 1)
+    testing.expect(t, gui_state.scroll_row == max_scroll)
 
     testing.expect(t, scroll_by(&gui_state, -50), "scrolling up from the bottom should move")
     testing.expect(t, gui_state.scroll_row == 0)
