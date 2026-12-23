@@ -59,7 +59,9 @@ LINE_HEIGHT :: 18 // min spacing between rows, doesn't include font size so need
 // Main panel measurements
 ROW_HEIGHT :: 26
 REGNAME_WIDTH :: 26 // register name pill width
-PILL_HEIGHT :: 19 // height for pill-style elements
+PILL_HEIGHT :: 20 // height for pill-style elements
+// Vertical padding inside a row band. Content sits centered in the row.
+ROW_PAD :: (ROW_HEIGHT - PILL_HEIGHT) / 2
 PILL_RADIUS :: 5 // radius for pill-style elements
 @(private = "file")
 COL_GAP :: 12
@@ -1270,9 +1272,10 @@ gui_fetch_registers :: proc(client_fd: linux.Fd, gui_state: ^Gui_State) -> (err:
 
 // One register row: name, preview, mime pill, time/age. Returns the height it occupied, which the caller uses to
 // advance.
-draw_register :: proc(gui_state: ^Gui_State, reg_id: lib.Reg_Id, cols: Row_Columns, y: f64, now: i64) {
+draw_register :: proc(gui_state: ^Gui_State, reg_id: lib.Reg_Id, cols: Row_Columns, band_y: f64, now: i64) {
     fb := &gui_state.frame_buf
     entry := gui_state.regs[reg_id]
+    y := band_y + ROW_PAD // everything in the row hangs off the band's centered content line, not its top edge
 
     // Render register name as a pill element
     name := lib.reg_id_to_string(reg_id)
@@ -1482,7 +1485,7 @@ draw_scroll_fades :: proc(gui_state: ^Gui_State, top, bottom: f64, total, shown:
     if gui_state.scroll_row + shown < total {
         // Against the text band, not the row band. Glyphs occupy the leading `PILL_HEIGHT` of a row, so a fade hung
         // off `bottom` would land in the last row's trailing padding and dim nothing a reader can see.
-        text_bottom := bottom - (ROW_HEIGHT - PILL_HEIGHT)
+        text_bottom := bottom - ROW_PAD
         fade(fb, text_bottom - SCROLL_FADE_HEIGHT, SCROLL_FADE_HEIGHT, false)
     }
 }
@@ -1655,7 +1658,7 @@ draw_mime_list :: proc(gui_state: ^Gui_State, rows: []lib.Reg_Id, cols: Row_Colu
     for i in 0 ..< total {
         _, mime, ok := mime_at(entry, i)
         if !ok {continue}
-        row_y := y + DROPDOWN_PAD + f64(i) * ROW_HEIGHT
+        row_y := y + DROPDOWN_PAD + f64(i) * ROW_HEIGHT + ROW_PAD
 
         if i == shown {
             rounded_rect(fb.ctx, x + DROPDOWN_PAD / 2, row_y, box_width - DROPDOWN_PAD, PILL_HEIGHT, PILL_RADIUS)
