@@ -679,11 +679,12 @@ perform_action :: proc(gui_state: ^Gui_State, keymap: Keymap, captures: Captures
             log.debugf("`%s` holds no mimes to list", lib.reg_id_to_string(reg))
             return
         }
-        // Open on whichever mime the row is already showing, so committing without moving is a no-op.
         gui_state.mime_list = {
             reg = reg,
         }
         gui_state.activity_focus = .Mime_List
+        // The list is drawn at its register's row, so that row has to be on screen or nothing renders at all.
+        reveal_reg(gui_state, reg)
         gui_render(gui_state)
     case .Scroll_Row_Down:
         if scroll_by(gui_state, 1) {gui_render(gui_state)}
@@ -1439,6 +1440,9 @@ draw_all_registers :: proc(gui_state: ^Gui_State, x: f64, y: f64) {
     end := min(len(regs), gui_state.scroll_row + visible_row_count(gui_state))
     visible := regs[gui_state.scroll_row:end]
     fb := &gui_state.frame_buf
+    // Where the mime list's register was actually drawn. Dividers make the row pitch uneven, so this cannot be
+    // recomputed from the row index without replaying the whole loop.
+    anchor_y := -1.0
     for id, i in visible {
         // Insert a horizontal rule when the current register's category differs from the last
         if i > 0 && reg_category_from_id(id) != reg_category_from_id(visible[i - 1]) {
@@ -1448,6 +1452,7 @@ draw_all_registers :: proc(gui_state: ^Gui_State, x: f64, y: f64) {
             cairo.cairo_fill(fb.ctx)
             cursor_y += HORZ_RULE_GAP - HORZ_RULE_GAP / 2
         }
+        if id == gui_state.mime_list.reg {anchor_y = cursor_y}
         draw_register(gui_state, id, cols, cursor_y, now)
         cursor_y += ROW_HEIGHT
     }
@@ -1455,8 +1460,8 @@ draw_all_registers :: proc(gui_state: ^Gui_State, x: f64, y: f64) {
     draw_scroll_fades(gui_state, y, cursor_y, len(regs), len(visible))
 
     // Draw mime list over top of main panel if needed.
-    if gui_state.activity_focus == .Mime_List {
-        draw_mime_list(gui_state, visible, cols, y)
+    if gui_state.activity_focus == .Mime_List && anchor_y >= 0 {
+        draw_mime_list(gui_state, cols, y, anchor_y)
     }
 }
 
@@ -1595,24 +1600,14 @@ rounded_rect :: proc(ctx: ^cairo.Context, x, y, width, height, radius: f64) {
     cairo.cairo_close_path(ctx)
 }
 
-// Draw the open mime list over the rows beneath its own, anchored to the row it belongs to.
-//
+// Draw the open mime list over the rows beneath its own. `anchor_y` is where the caller actually drew the register's
+// row.
 // Returns without drawing if the register scrolled out of view, rather than anchoring to nothing.
-draw_mime_list :: proc(gui_state: ^Gui_State, rows: []lib.Reg_Id, cols: Row_Columns, origin_y: f64) {
+draw_mime_list :: proc(gui_state: ^Gui_State, cols: Row_Columns, origin_y, anchor_y: f64) {
     mime_state := gui_state.mime_list
     entry := gui_state.regs[mime_state.reg]
     total := mime_count(entry)
     if total == 0 {return}
-
-    // Find row index of selected register.
-    row_index := -1
-    for id, i in rows {
-        if id == mime_state.reg {
-            row_index = i
-            break
-        }
-    }
-    if row_index < 0 {return}     // scrolled out of the window
 
     fb := &gui_state.frame_buf
     shown := shown_mime_index(gui_state, mime_state.reg)
@@ -1636,13 +1631,12 @@ draw_mime_list :: proc(gui_state: ^Gui_State, rows: []lib.Reg_Id, cols: Row_Colu
 
     box_height := f64(total) * ROW_HEIGHT + 2 * DROPDOWN_PAD
     panel_bottom := f64(fb.height) - PANEL_MARGIN - TEXT_PADDING_Y
-    anchor_top := origin_y + f64(row_index) * ROW_HEIGHT
-    y := anchor_top + ROW_HEIGHT
+    y := anchor_y + ROW_HEIGHT
     if y + box_height > panel_bottom {
         // Flip above the anchor row when it fits there, which also keeps that row visible. Otherwise sit as low as the
         // panel allows. A list taller than the panel still overruns -- capping the rows around the cursor is the fix
         // for that, and nothing bounded `total` here before.
-        above := anchor_top - box_height
+        above := anchor_y - box_height
         y = above >= origin_y ? above : max(origin_y, panel_bottom - box_height)
     }
 
