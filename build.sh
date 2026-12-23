@@ -37,8 +37,6 @@ BASH_COMP_DIR="${BASH_COMP_DIR:-$PREFIX/share/bash-completion/completions}"
 ZSH_COMP_DIR="${ZSH_COMP_DIR:-$PREFIX/share/zsh/site-functions}"
 FISH_COMP_DIR="${FISH_COMP_DIR:-$PREFIX/share/fish/vendor_completions.d}"
 
-STB_LIB="$(odin root)/vendor/stb/lib/stb_truetype.a"
-
 # package src dir -> output binary name
 out_name() {
     case "$1" in
@@ -48,17 +46,10 @@ out_name() {
     esac
 }
 
-# Build the vendored stb_truetype static lib if missing (only the client links it).
-ensure_stb() {
-    [[ -f "$STB_LIB" ]] && return
-    make -C "$(odin root)/vendor/stb/src"
-}
-
 # build_pkg <mode> <package>
 build_pkg() {
     local mode="$1" pkg="$2" out
     out="$(out_name "$pkg")"
-    [[ "$pkg" == "client" ]] && ensure_stb
 
     local HASH="${BUILD:-$(git rev-parse --short HEAD 2>/dev/null || echo unknown)}"
 
