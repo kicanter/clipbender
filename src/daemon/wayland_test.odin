@@ -7,6 +7,8 @@ import "core:testing"
 import "core:thread"
 
 import lib "src:libclipbender"
+import ext_dc "wayland:ext-data-control"
+import wlr_dc "wayland:wlr-data-control"
 
 // `read_pipe_blob` tests. This loop is the one part of the capture path that needs no compositor -- the compositor's
 // only contribution is the fd -- and it is where two hangs and a buffer-padding bug have lived while the whole suite
@@ -254,4 +256,50 @@ test_write_pipe_blob_times_out_on_stalled_receiver :: proc(t: ^testing.T) {
     payload := make([]byte, 512 * 1024)
     defer delete(payload)
     write_pipe_blob(fds[1], "image/png", payload)
+}
+
+// A union carrying a null pointer is not itself nil, so `handle == nil` passes a null proxy straight through to the
+// destroy wrapper, which marshals it and faults. The compositor sends a null offer every time a selection is cleared.
+@(test)
+test_offer_is_null_sees_through_the_union :: proc(t: ^testing.T) {
+    unset: Data_Control_Offer
+    testing.expect(t, offer_is_null(unset), "an unset union holds no proxy")
+
+    ext_null: Data_Control_Offer = cast(^ext_dc.data_control_offer_v1)(nil)
+    testing.expect(t, ext_null == nil == false, "sanity: a union wrapping null is not itself nil")
+    testing.expect(t, offer_is_null(ext_null), "ext variant carrying null must read as null")
+
+    wlr_null: Data_Control_Offer = cast(^wlr_dc.data_control_offer_v1)(nil)
+    testing.expect(t, offer_is_null(wlr_null), "wlr variant carrying null must read as null")
+
+    // Never dereferenced -- `offer_is_null` only compares the pointer.
+    live: Data_Control_Offer = cast(^ext_dc.data_control_offer_v1)(uintptr(1))
+    testing.expect(t, !offer_is_null(live), "a real proxy must not read as null")
+}
+
+@(test)
+test_source_is_null_sees_through_the_union :: proc(t: ^testing.T) {
+    unset: Data_Control_Source
+    testing.expect(t, source_is_null(unset))
+
+    ext_null: Data_Control_Source = cast(^ext_dc.data_control_source_v1)(nil)
+    testing.expect(t, source_is_null(ext_null), "ext variant carrying null must read as null")
+
+    live: Data_Control_Source = cast(^ext_dc.data_control_source_v1)(uintptr(1))
+    testing.expect(t, !source_is_null(live), "a real source must not read as null")
+}
+
+// The compositor sends a null offer when a selection is cleared, and staging it must be refused -- a staged null is
+// what the debounce later reads from and what the next selection event hands to the destroy wrapper.
+@(test)
+test_stage_selection_refuses_a_null_offer :: proc(t: ^testing.T) {
+    wl_state: Wayland_State
+    selection: Selection_State
+
+    cleared: Data_Control_Offer = cast(^ext_dc.data_control_offer_v1)(nil)
+    wayland_stage_selection(&wl_state, &selection, cleared)
+
+    testing.expect(t, !selection.offer.staged, "a cleared selection must not stage a debounce")
+    testing.expect(t, offer_is_null(selection.offer.handle), "a null offer must not be stored as the live handle")
+    testing.expect(t, selection.offer.mimes == nil, "a cleared selection must not take the advertised mimes")
 }

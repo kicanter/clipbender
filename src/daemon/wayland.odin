@@ -124,8 +124,28 @@ wayland_init :: proc(wl_state: ^Wayland_State) -> (ok: bool) {
     return true
 }
 
+offer_is_null :: proc(offer: Data_Control_Offer) -> bool {
+    switch o in offer {
+    case ^ext_dc.data_control_offer_v1:
+        return o == nil
+    case ^wlr_dc.data_control_offer_v1:
+        return o == nil
+    }
+    return true // no variant set at all
+}
+
+source_is_null :: proc(source: Data_Control_Source) -> bool {
+    switch o in source {
+    case ^ext_dc.data_control_source_v1:
+        return o == nil
+    case ^wlr_dc.data_control_source_v1:
+        return o == nil
+    }
+    return true
+}
+
 wayland_cleanup_offer :: proc(offer: ^Offer_State) {
-    if offer.handle != nil {data_control_offer_v1_destroy_wrapper(offer.handle)}
+    if !offer_is_null(offer.handle) {data_control_offer_v1_destroy_wrapper(offer.handle)}
     offer.handle = nil
     wayland_clear_offer_mimes(offer)
 }
@@ -139,7 +159,7 @@ wayland_clear_offer_mimes :: proc(offer: ^Offer_State) {
 }
 
 wayland_cleanup_source :: proc(source: ^Source_State) {
-    if source.handle != nil {data_control_source_v1_destroy_wrapper(source.handle)}
+    if !source_is_null(source.handle) {data_control_source_v1_destroy_wrapper(source.handle)}
     source.handle = nil
     lib.free_data_reprs(source.reprs)
     source.reprs = nil
@@ -483,13 +503,13 @@ wlr_source_listener := wlr_dc.data_control_source_v1_listener {
 
 // Stage a selection event for debounced processing. Stores the offer and mimes, sets the pending flag.
 wayland_stage_selection :: proc(wl_state: ^Wayland_State, selection: ^Selection_State, id_: Data_Control_Offer) {
-    if id_ == nil {
+    if offer_is_null(id_) {
         log.debug("Received offer is nil (selection was cleared)")
         return
     }
 
     // Destroy previous pending offer if replacing (debounce reset)
-    if selection.offer.handle != nil {
+    if !offer_is_null(selection.offer.handle) {
         data_control_offer_v1_destroy_wrapper(selection.offer.handle)
     }
     selection.offer.handle = id_
@@ -522,7 +542,7 @@ wayland_commit_selection :: proc(
     }
 
     offer := selection.offer.handle
-    if offer == nil {return false}
+    if offer_is_null(offer) {return false}
 
     reprs: []lib.Data_Repr
     // Check if this selection event was triggered by clipbender setting the clipboard/primary, this means we still
@@ -535,7 +555,7 @@ wayland_commit_selection :: proc(
     // If we didn't have this check, we would try to read the data offer and timeout because we would also have to be
     // the one sending it (in `wayland_read_offer_data()` the pipe read would time out waiting for us to write).
     self_source := false
-    if selection.source.handle != nil {
+    if !source_is_null(selection.source.handle) {
         // Reuse the reprs from our own cache to give to the register, we are the owner of the clipboard
         reprs = selection.source.reprs
         self_source = true
@@ -784,7 +804,7 @@ wayland_set_selection :: proc(wl_state: ^Wayland_State, reprs: []lib.Data_Repr, 
 
     // Create new data source to advertise
     selection.source.handle = data_control_manager_v1_create_data_source_wrapper(wl_state.data_control_manager)
-    if selection.source.handle == nil {
+    if source_is_null(selection.source.handle) {
         log.error("Failed to create data control source")
         return
     }
