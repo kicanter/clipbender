@@ -1598,6 +1598,19 @@ gui_render :: proc(gui_state: ^Gui_State) {
     if status := cairo.cairo_status(fb.ctx); status != .SUCCESS {
         log.errorf("cairo render: %s", cairo.cairo_status_to_string(status))
     }
+
+    // Re-attach, declare changed region, and commit surface so the compositor knows to present it. Damage is the entire
+    // surface because every redraw draws it from the opening `cairo_paint()`.
+    //
+    // `damage` not `damage_buffer`: globals are bound at version 1 and `damage_buffer` needs `wl_surface` 4. Its
+    // surface-local coordinates equal buffer pixels only while the surface is unscaled, so switching has to happen
+    // with `set_buffer_scale` (version 3) in the fractional-scale work.
+    //
+    // Skipped with no surface or buffer, which is how the snapshot tool renders into a plain cairo image surface.
+    if gui_state.surface == nil || fb.buffer == nil {return}
+    wl.surface_attach(gui_state.surface, fb.buffer, 0, 0)
+    wl.surface_damage(gui_state.surface, 0, 0, int(fb.width), int(fb.height))
+    wl.surface_commit(gui_state.surface)
 }
 
 run_gui :: proc(client_fd: linux.Fd) {
