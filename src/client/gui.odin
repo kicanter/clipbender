@@ -17,7 +17,7 @@ import wl "wayland:odin-wayland"
 import wlr_ls "wayland:wlr-layer-shell"
 
 // Dimensions
-POPUP_WIDTH :: 800
+POPUP_WIDTH :: 1080
 // Panel sizes itself to the populated registers and may grow up to this maximum.
 POPUP_MAX_HEIGHT :: 900
 
@@ -78,6 +78,7 @@ FOOTER_HEIGHT :: ROW_HEIGHT
 RULE_FG :: Rgba{0x4C / 255.0, 0x56 / 255.0, 0x6A / 255.0, 0xFF / 255.0} // dimmed
 HORZ_RULE_HEIGHT :: 1
 HORZ_RULE_GAP :: 7 // vertical room a horz divider claims, split above and below the line
+FOOTER_RULE_INSET :: 4 // each end of the footer's rule, so it stops short of the text columns
 
 REGNAME_BG :: Rgba{0x43 / 255.0, 0x4C / 255.0, 0x5E / 255.0, 0xFF / 255.0}
 REGNAME_ACTIVE_BG :: Rgba{0x5E / 255.0, 0x81 / 255.0, 0xAC / 255.0, 0xFF / 255.0}
@@ -1627,6 +1628,17 @@ format_chord :: proc(chord: Key_Chord) -> string {
 draw_footer :: proc(gui_state: ^Gui_State, cols: Row_Columns) {
     fb := &gui_state.frame_buf
     y := f64(fb.height) - PANEL_MARGIN - TEXT_PADDING_Y - FOOTER_HEIGHT + ROW_PAD
+
+    // A rule marks the footer off from the rows.
+    cairo.cairo_set_source_rgba(fb.ctx, expand_values(RULE_FG))
+    cairo.cairo_rectangle(
+        fb.ctx,
+        cols.left + FOOTER_RULE_INSET,
+        y - ROW_PAD,
+        cols.right - cols.left - 2 * FOOTER_RULE_INSET,
+        HORZ_RULE_HEIGHT,
+    )
+    cairo.cairo_fill(fb.ctx)
 
     // Arrows for rows outside the viewport.
     buf: [lib.MAX_REGS]lib.Reg_Id
