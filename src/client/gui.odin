@@ -64,9 +64,9 @@ ROW_PAD :: (ROW_HEIGHT - PILL_HEIGHT) / 2
 PILL_RADIUS :: 5 // radius for pill-style elements
 @(private = "file")
 COL_GAP :: 12
-PANEL_MIME_COLUMN_WIDTH :: 192 // 16 chars of mime + ` +##` + pill padding, at 9px per character
+PANEL_MIME_COLUMN_WIDTH :: 264 // 24 chars of mime + pill padding + ` +##` beside it, at 9px per character
 PANEL_TIME_COLUMN_WIDTH :: 90 // sized for widest possible date (`YYYY-MM-DD`, 90px)
-MIME_LABEL_CHARS :: 16 // what the pill elides to, leaving room for the `+N` beside it
+MIME_LABEL_CHARS :: 24 // fits `text/plain;charset=utf-8`, the common case, without eliding
 MIME_PILL_PAD :: 6 // inside the pill, either side of the mime
 MIME_COUNT_GAP :: 6 // between the pill and the `+N` beside it
 
@@ -1522,10 +1522,8 @@ draw_all_registers :: proc(gui_state: ^Gui_State, x: f64, y: f64) {
     }
 
     if bands {
-        // Anchored to the panel rather than to where the rows ended. A divider and the register under it cannot be
-        // split across the slot budget, so up to one slot can go unfilled -- hanging the arrow off the last row would
-        // let that slack walk it up and down as the viewport moves.
-        band_y := f64(fb.height) - PANEL_MARGIN - TEXT_PADDING_Y - FOOTER_HEIGHT - ROW_HEIGHT
+        // Anchored to the slot grid.
+        band_y := y + f64(slot_capacity(gui_state) + 1) * ROW_HEIGHT
         draw_scroll_arrow(gui_state, cols, band_y, "\u25BC", gui_state.scroll_row + len(visible) < len(regs))
     }
 
