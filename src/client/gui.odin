@@ -73,6 +73,7 @@ HORZ_RULE_HEIGHT :: 1
 HORZ_RULE_GAP :: 7 // vertical room a horz divider claims, split above and below the line
 
 REGNAME_BG :: Rgba{0x43 / 255.0, 0x4C / 255.0, 0x5E / 255.0, 0xFF / 255.0}
+REGNAME_ACTIVE_BG :: Rgba{0x5E / 255.0, 0x81 / 255.0, 0xAC / 255.0, 0xFF / 255.0}
 MIME_BG :: Rgba{0x43 / 255.0, 0x4C / 255.0, 0x5E / 255.0, 0xFF / 255.0}
 FG_DIM :: Rgba{0xA0 / 255.0, 0xA8 / 255.0, 0xB8 / 255.0, 0xFF / 255.0}
 
@@ -130,6 +131,9 @@ Gui_State :: struct {
     activity_focus:   Activity_Focus,
     // Index into the populated-register list of the first row drawn. Clamped on every render.
     scroll_row:       int,
+    // Registers the pending sequence has captured as operands, so the panel can show what the next press acts on.
+    pending_regs:     [MAX_CAPTURES]lib.Reg_Id,
+    pending_count:    u8,
     // Which mime each row names, as an index into the mime list of that register, or `SHOWN_MIME_DEFAULT` to fall back
     // to the selected repr's first name.
     shown_mime:       [lib.MAX_REGS]i32,
@@ -393,12 +397,18 @@ resolve_keymap :: proc(
     status: lib.Match_Status,
 ) {
     partial := false
+    partial_captures: Captures
     for candidate in keymaps {
         caps, candidate_status := match_keymap(candidate, presses)
         if candidate_status == .Hit {return candidate, caps, .Hit}
-        if candidate_status == .Partial {partial = true}
+        if candidate_status == .Partial {
+            // Keep the first partial that already captured an operand, so the caller can show what the next press will
+            // act on. Candidates that captured nothing say nothing worth drawing.
+            if partial_captures.len == 0 {partial_captures = caps}
+            partial = true
+        }
     }
-    return {}, {}, partial ? .Partial : .Miss
+    return {}, partial_captures, partial ? .Partial : .Miss
 }
 
 // Pack the modifiers xkb currently reports into our own set.
@@ -418,6 +428,8 @@ active_mods :: proc(state: ^xkb.State) -> (mods: Modifier_Flags) {
 unwind :: proc(gui_state: ^Gui_State) {
     if gui_state.kb.pending_len > 0 {
         gui_state.kb.pending_len = 0
+        clear_pending_regs(gui_state)
+        gui_render(gui_state)
         return
     }
     if gui_state.activity_focus != .Main {
@@ -1180,13 +1192,20 @@ keyboard_listener := wl.keyboard_listener {
         keymap, captures, status := resolve_keymap(keymaps_for(gui_state.activity_focus), kb.pending[:kb.pending_len])
         switch status {
         case .Partial:
-            // A binding could still complete, so hold the buffer and wait for the next press.
+            // A binding could still complete, so hold the buffer and wait for the next press. Show whichever operands
+            // it has already claimed as feedback for displaying a key sequence mid-flight.
+            gui_state.pending_regs = captures.regs
+            gui_state.pending_count = captures.len
+            gui_render(gui_state)
             return
         case .Miss:
             log.debugf("no binding for %v", kb.pending[:kb.pending_len])
             kb.pending_len = 0
+            clear_pending_regs(gui_state)
+            gui_render(gui_state)
         case .Hit:
             kb.pending_len = 0
+            clear_pending_regs(gui_state)
             perform_action(gui_state, keymap, captures)
         }
     },
@@ -1258,7 +1277,10 @@ draw_register :: proc(gui_state: ^Gui_State, reg_id: lib.Reg_Id, cols: Row_Colum
     // Render register name as a pill element
     name := lib.reg_id_to_string(reg_id)
     rounded_rect(fb.ctx, cols.regname_x, y, REGNAME_WIDTH, PILL_HEIGHT, PILL_RADIUS)
-    cairo.cairo_set_source_rgba(fb.ctx, expand_values(REGNAME_BG))
+    cairo.cairo_set_source_rgba(
+        fb.ctx,
+        expand_values(reg_is_active(gui_state, reg_id) ? REGNAME_ACTIVE_BG : REGNAME_BG),
+    )
     cairo.cairo_fill(fb.ctx)
     name_width, name_height: i32
     pango.pango_layout_set_text(fb.layout, raw_data(name), i32(len(name)))
@@ -1340,6 +1362,44 @@ visible_row_count :: proc(gui_state: ^Gui_State) -> int {
     total := populated_regs(gui_state, buf[:])
     usable -= group_breaks(buf[:total]) * HORZ_RULE_GAP
     return max(1, usable / ROW_HEIGHT)
+}
+
+// Drop the operand highlight, for when the sequence resolves or dies.
+clear_pending_regs :: proc(gui_state: ^Gui_State) {
+    gui_state.pending_count = 0
+}
+
+// True while the keymap is acting on this register i.e. an operand the pending sequence already captured, or the
+// subject of an open mime list.
+reg_is_active :: proc(gui_state: ^Gui_State, reg: lib.Reg_Id) -> bool {
+    if gui_state.activity_focus == .Mime_List && gui_state.mime_list.reg == reg {return true}
+    for i in 0 ..< int(gui_state.pending_count) {
+        if gui_state.pending_regs[i] == reg {return true}
+    }
+    return false
+}
+
+// Scroll the viewport the minimum needed to bring `reg` into it. Returns whether it moved.
+reveal_reg :: proc(gui_state: ^Gui_State, reg: lib.Reg_Id) -> bool {
+    buf: [lib.MAX_REGS]lib.Reg_Id
+    total := populated_regs(gui_state, buf[:])
+    index := -1
+    for id, i in buf[:total] {
+        if id == reg {
+            index = i
+            break
+        }
+    }
+    if index < 0 {return false}
+
+    visible := visible_row_count(gui_state)
+    prev := gui_state.scroll_row
+    if index < gui_state.scroll_row {
+        gui_state.scroll_row = index
+    } else if visible > 0 && index >= gui_state.scroll_row + visible {
+        gui_state.scroll_row = index - visible + 1
+    }
+    return gui_state.scroll_row != prev
 }
 
 // Half the visible rows, rounded up off zero so a single-row viewport still advances by its one row.

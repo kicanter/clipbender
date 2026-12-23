@@ -820,3 +820,54 @@ test_shown_mime_override_names_the_chosen_mime :: proc(t: ^testing.T) {
     reset_shown_mimes(&gui_state)
     testing.expect_value(t, shown_mime_index(&gui_state, reg), 0)
 }
+
+// `<space>1` captures the source before the destination is typed. The panel shows that operand, which is the only
+// signal a sequence is mid-flight, so the partial's captures have to survive `resolve_keymap`.
+@(test)
+test_partial_match_reports_its_captured_operands :: proc(t: ^testing.T) {
+    _, captures, status := resolve_keymap(MAIN_KEYMAPS, {chord(xkb.KEYSYM_space), chord('1')})
+    testing.expectf(t, status == .Partial, "`<space>1` is incomplete, got %v", status)
+    testing.expectf(t, captures.len == 1, "the source should be captured, got %d operands", captures.len)
+    testing.expect(t, captures.regs[0] == lib.reg_id_from_clipboard_index(1))
+
+    // A partial that has captured nothing has nothing to show.
+    _, bare, bare_status := resolve_keymap(MAIN_KEYMAPS, {chord(xkb.KEYSYM_space)})
+    testing.expect(t, bare_status == .Partial)
+    testing.expect(t, bare.len == 0)
+}
+
+// Opening a mime list for a register below the fold has to scroll it into view: the list is drawn at that register's
+// row, and `draw_mime_list` gives up when the row is outside the window.
+@(test)
+test_reveal_scrolls_an_offscreen_register_into_view :: proc(t: ^testing.T) {
+    populated: [dynamic]lib.Reg_Id
+    defer delete(populated)
+    for i in 0 ..< u8(lib.RECENCY_SIZE) {append(&populated, lib.reg_id_from_clipboard_index(i))}
+    for i in 0 ..< u8(8) {append(&populated, lib.reg_id_from_named_index(i))}
+
+    // Short enough that the set cannot all fit.
+    gui_state := fake_state(populated[:], 2 * (PANEL_MARGIN + TEXT_PADDING_Y) + 4 * ROW_HEIGHT)
+    defer free_fake_state(&gui_state)
+
+    last := populated[len(populated) - 1]
+    testing.expect(t, reveal_reg(&gui_state, last), "a register below the fold should move the viewport")
+
+    buf: [lib.MAX_REGS]lib.Reg_Id
+    total := populated_regs(&gui_state, buf[:])
+    visible := visible_row_count(&gui_state)
+    index := -1
+    for id, i in buf[:total] {
+        if id == last {index = i}
+    }
+    testing.expectf(
+        t,
+        index >= gui_state.scroll_row && index < gui_state.scroll_row + visible,
+        "row %d should sit inside [%d, %d)",
+        index,
+        gui_state.scroll_row,
+        gui_state.scroll_row + visible,
+    )
+
+    // Already visible, so nothing moves.
+    testing.expect(t, !reveal_reg(&gui_state, last), "revealing a visible register should not scroll")
+}
